@@ -35,6 +35,7 @@ add_mlir_dialect_library(MLIRAffineTransforms
   MLIRAffineAnalysis
   MLIRAffineUtils
   MLIRArithDialect
+  MLIRCastInterfaces
   MLIRIR
   MLIRMemRefDialect
   MLIRMemRefUtils
@@ -46,5 +47,6 @@ add_mlir_dialect_library(MLIRAffineTransforms
   MLIRValueBoundsOpInterface
   MLIRVectorDialect
   MLIRVectorUtils
+  MLIRViewLikeInterface
   )
 

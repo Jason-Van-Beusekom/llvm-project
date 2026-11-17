@@ -33,6 +33,7 @@ add_flang_library(FIRTransforms
   ExternalNameConversion.cpp
   FIRToSCF.cpp
   FIRToMemRef.cpp
+  PrepareAffineRaising.cpp
   MemoryUtils.cpp
   MemoryAllocation.cpp
   StackArrays.cpp

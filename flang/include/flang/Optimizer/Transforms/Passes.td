@@ -217,6 +217,23 @@ def FIRToMemRef : Pass<"fir-to-memref", "::mlir::func::FuncOp"> {
                            "mlir::memref::MemRefDialect"];
 }
 
+def PrepareAffineRaising
+    : Pass<"prepare-affine-raising", "::mlir::func::FuncOp"> {
+  let summary = "Normalize FIR so MLIR can raise it to the affine dialect";
+  let description = [{
+    Prepare FIR for MLIR's `raise-scf-to-affine` and
+    `affine-raise-from-memref` passes, which treat `fir.convert` as opaque when
+    the FIR dialect is not loaded:
+
+      * rewrite `fir.convert` between standard integer/index types into the
+        equivalent `arith` cast so the raising passes can follow Fortran index
+        arithmetic;
+      * drop debug-only `fir.declare_value` ops that sit between loops and
+        break the perfect loop nests affine tiling requires.
+  }];
+  let dependentDialects = ["fir::FIROpsDialect", "mlir::arith::ArithDialect"];
+}
+
 // This needs to be a "mlir::ModuleOp" pass, because we are creating debug for
 // the module in this pass.
 def AddDebugInfo : Pass<"add-debug-info", "mlir::ModuleOp"> {

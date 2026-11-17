@@ -18,8 +18,11 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/AffineExpr.h"
+#include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/Interfaces/CastInterfaces.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Debug.h"
@@ -106,6 +109,16 @@ static AffineExpr toAffineExpr(Value value,
       return getAffineBinaryOpExpr(kind, lhsE, rhsE);
     }
     return {};
+  }
+
+  // Look through integer/index casts, including fir.convert when FIR is loaded.
+  if (definingOp && definingOp->getNumOperands() == 1 &&
+      llvm::isa<IntegerType, IndexType>(value.getType()) &&
+      llvm::isa<CastOpInterface, ViewLikeOpInterface>(definingOp)) {
+    Value src = definingOp->getOperand(0);
+    if (llvm::isa<IntegerType, IndexType>(src.getType()))
+      if (AffineExpr srcExpr = toAffineExpr(src, affineDims, affineSymbols))
+        return srcExpr;
   }
 
   if (auto dimIx = findInListOrAdd(value, affineSymbols, [](Value v) {
