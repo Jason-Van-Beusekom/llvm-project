@@ -6736,15 +6736,23 @@ TEST_F(OpenMPIRBuilderTest, TargetRegion) {
   EXPECT_EQ(0U, NumThreadsStoreValue->getElementAsInteger(1));
   EXPECT_EQ(0U, NumThreadsStoreValue->getElementAsInteger(2));
 
-  // Check the fallback call
+  // Check the fallback call, bracketed by __kmpc_target_cgroup_begin/end.
   BasicBlock *FallbackBlock = Branch->getSuccessor(0);
   Iter = FallbackBlock->rbegin();
+  CallInst *CGroupEndCall = dyn_cast<CallInst>(&*(++Iter));
+  ASSERT_NE(CGroupEndCall, nullptr);
+  EXPECT_EQ(CGroupEndCall->getCalledFunction()->getName(),
+            "__kmpc_target_cgroup_end");
   CallInst *FCall = dyn_cast<CallInst>(&*(++Iter));
   // 'F' has a dummy DISubprogram which causes OutlinedFunc to also
   // have a DISubprogram. In this case, the call to OutlinedFunc needs
   // to have a debug loc, otherwise verifier will complain.
   FCall->setDebugLoc(DL);
   EXPECT_NE(FCall, nullptr);
+  CallInst *CGroupBeginCall = dyn_cast<CallInst>(&*(++Iter));
+  ASSERT_NE(CGroupBeginCall, nullptr);
+  EXPECT_EQ(CGroupBeginCall->getCalledFunction()->getName(),
+            "__kmpc_target_cgroup_begin");
 
   // Check that the correct aguments are passed in
   for (auto ArgInput : zip(FCall->args(), Inputs)) {
@@ -7135,15 +7143,23 @@ TEST_F(OpenMPIRBuilderTest, TargetRegionSPMD) {
   EXPECT_TRUE(isa<ConstantInt>(TripCountStoreArg));
   EXPECT_EQ(1000U, cast<ConstantInt>(TripCountStoreArg)->getZExtValue());
 
-  // Check the fallback call
+  // Check the fallback call, bracketed by __kmpc_target_cgroup_begin/end.
   BasicBlock *FallbackBlock = Branch->getSuccessor(0);
   Iter = FallbackBlock->rbegin();
+  CallInst *CGroupEndCall = dyn_cast<CallInst>(&*(++Iter));
+  ASSERT_NE(CGroupEndCall, nullptr);
+  EXPECT_EQ(CGroupEndCall->getCalledFunction()->getName(),
+            "__kmpc_target_cgroup_end");
   CallInst *FCall = dyn_cast<CallInst>(&*(++Iter));
   // 'F' has a dummy DISubprogram which causes OutlinedFunc to also
   // have a DISubprogram. In this case, the call to OutlinedFunc needs
   // to have a debug loc, otherwise verifier will complain.
   FCall->setDebugLoc(DL);
   EXPECT_NE(FCall, nullptr);
+  CallInst *CGroupBeginCall = dyn_cast<CallInst>(&*(++Iter));
+  ASSERT_NE(CGroupBeginCall, nullptr);
+  EXPECT_EQ(CGroupBeginCall->getCalledFunction()->getName(),
+            "__kmpc_target_cgroup_begin");
 
   // Check that the outlined function exists with the expected prefix
   Function *OutlinedFunc = FCall->getCalledFunction();

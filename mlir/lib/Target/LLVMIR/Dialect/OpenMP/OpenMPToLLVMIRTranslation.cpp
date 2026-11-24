@@ -11284,10 +11284,15 @@ convertOmpGroupprivate(Operation &opInst, llvm::IRBuilderBase &builder,
 
   llvm::GlobalValue *globalValue = moduleTranslation.lookupGlobal(global);
   llvm::Type *varType = moduleTranslation.convertType(global.getType());
-  std::string varName = globalValue->getName().str();
 
   llvm::Value *resultPtr;
-  if (shouldAllocate && isTargetDevice) {
+  if (!shouldAllocate) {
+    resultPtr = globalValue;
+  } else if (isTargetDevice) {
+    // Each team is a workgroup, so a workgroup-shared variable is a copy per
+    // contention group. linkonce_odr lets the device link merge the copies of
+    // all translation units; the original's device linkage can't tell if it is
+    // visible outside this one (non declare target globals are internalized).
     llvm::Module *llvmModule = moduleTranslation.getLLVMModule();
     llvm::Triple targetTriple(llvmModule->getTargetTriple());
     unsigned sharedAddressSpace;
@@ -11298,18 +11303,30 @@ convertOmpGroupprivate(Operation &opInst, llvm::IRBuilderBase &builder,
     else
       return opInst.emitError() << "groupprivate is not supported for target: "
                                 << targetTriple.str();
-    llvm::GlobalVariable *sharedVar = new llvm::GlobalVariable(
-        *llvmModule, varType, /*isConstant=*/false,
-        llvm::GlobalValue::InternalLinkage, llvm::PoisonValue::get(varType),
-        varName, /*InsertBefore=*/nullptr, llvm::GlobalValue::NotThreadLocal,
-        sharedAddressSpace,
-        /*isExternallyInitialized=*/false);
-    resultPtr = sharedVar;
+    std::string sharedName = (globalValue->getName() + ".groupprivate").str();
+    llvm::GlobalVariable *sharedVar = llvmModule->getNamedGlobal(sharedName);
+    if (!sharedVar) {
+      bool isPrivate = global.getLinkage() == LLVM::Linkage::Private;
+      sharedVar = new llvm::GlobalVariable(
+          *llvmModule, varType, /*isConstant=*/false,
+          isPrivate ? llvm::GlobalValue::PrivateLinkage
+                    : llvm::GlobalValue::LinkOnceODRLinkage,
+          llvm::PoisonValue::get(varType), sharedName,
+          /*InsertBefore=*/nullptr, llvm::GlobalValue::NotThreadLocal,
+          sharedAddressSpace, /*isExternallyInitialized=*/false);
+      if (!isPrivate)
+        sharedVar->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    }
+    // The result is a generic pointer, e.g. passed by reference to calls.
+    resultPtr = llvm::ConstantExpr::getPointerBitCastOrAddrSpaceCast(
+        sharedVar,
+        moduleTranslation.convertType(opInst.getResult(0).getType()));
   } else {
-    if (shouldAllocate && !isTargetDevice)
-      opInst.emitWarning("groupprivate directive is currently ignored on the "
-                         "host, using original global");
-    resultPtr = globalValue;
+    llvm::OpenMPIRBuilder::LocationDescription ompLoc(builder);
+    llvm::TypeSize typeSize = builder.getDataLayout().getTypeStoreSize(varType);
+    llvm::ConstantInt *size = builder.getInt64(typeSize.getFixedValue());
+    resultPtr = ompBuilder->createGroupprivate(
+        ompLoc, globalValue, size, global.getSymName() + ".groupprivate");
   }
 
   moduleTranslation.mapValue(opInst.getResult(0), resultPtr);

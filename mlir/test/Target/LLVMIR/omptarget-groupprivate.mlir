@@ -1,4 +1,4 @@
-// RUN: mlir-translate -mlir-to-llvmir %s | FileCheck %s
+// RUN: mlir-translate -mlir-to-llvmir %s | FileCheck %s --implicit-check-not="addrspace(3) global"
 
 module attributes {omp.is_target_device = true, llvm.target_triple = "amdgcn-amd-amdhsa",
                     dlti.dl_spec = #dlti.dl_spec<#dlti.dl_entry<"dlti.alloca_memory_space", 5 : ui32>>} {
@@ -41,6 +41,35 @@ module attributes {omp.is_target_device = true, llvm.target_triple = "amdgcn-amd
     llvm.return
   }
 
+  // Must share the target region's copy.
+  llvm.func @bump_any() attributes {
+      omp.declare_target = #omp.declaretarget<device_type = any, capture_clause = to>} {
+    %gp = omp.groupprivate @global_any device_type(any) : !llvm.ptr
+    %v = llvm.load %gp : !llvm.ptr -> i32
+    %c1 = llvm.mlir.constant(1 : i32) : i32
+    %inc = llvm.add %v, %c1 : i32
+    llvm.store %inc, %gp : i32, !llvm.ptr
+    llvm.return
+  }
+
+  llvm.func @use_priv() attributes {
+      omp.declare_target = #omp.declaretarget<device_type = any, capture_clause = to>} {
+    %gp = omp.groupprivate @global_priv device_type(any) : !llvm.ptr
+    %c1 = llvm.mlir.constant(1 : i32) : i32
+    llvm.store %c1, %gp : i32, !llvm.ptr
+    llvm.return
+  }
+
+  // The copy is passed as a generic pointer.
+  llvm.func @take(!llvm.ptr)
+  llvm.func @pass_by_ref() attributes {
+      omp.declare_target = #omp.declaretarget<device_type = any, capture_clause = to>} {
+    %gp = omp.groupprivate @global_any device_type(any) : !llvm.ptr
+    llvm.call @take(%gp) : (!llvm.ptr) -> ()
+    llvm.return
+  }
+
+  llvm.mlir.global private @global_priv() : i32
   llvm.mlir.global internal @global_a() : i32
   llvm.mlir.global internal @global_any() : i32
   llvm.mlir.global internal @global_host() : i32
@@ -52,13 +81,27 @@ module attributes {omp.is_target_device = true, llvm.target_triple = "amdgcn-amd
 // CHECK-DAG: @global_any = internal global i32 undef
 // CHECK-DAG: @global_host = internal global i32 undef
 // CHECK-DAG: @global_nohost = internal global i32 undef
-// CHECK-DAG: @[[SHARED_ANY:global_any.*]] = internal addrspace(3) global i32 poison
-// CHECK-DAG: @[[SHARED_NOHOST:global_nohost.*]] = internal addrspace(3) global i32 poison
-// CHECK-DAG: @[[SHARED_TEAMS:global_teams.*]] = internal addrspace(3) global i32 poison
+// One copy per variable (--implicit-check-not), linkonce_odr so the device
+// link merges it across translation units.
+// CHECK-DAG: @[[SHARED_ANY:global_any.groupprivate]] = linkonce_odr hidden addrspace(3) global i32 poison
+// CHECK-DAG: @[[SHARED_NOHOST:global_nohost.groupprivate]] = linkonce_odr hidden addrspace(3) global i32 poison
+// CHECK-DAG: @[[SHARED_TEAMS:global_teams.groupprivate]] = linkonce_odr hidden addrspace(3) global i32 poison
+// CHECK-DAG: @[[SHARED_PRIV:global_priv.groupprivate]] = private addrspace(3) global i32 poison
+
+// CHECK: define {{.*}} void @bump_any()
+// CHECK: load i32, ptr addrspacecast (ptr addrspace(3) @[[SHARED_ANY]] to ptr), align 4
+// CHECK: store i32 %{{.*}}, ptr addrspacecast (ptr addrspace(3) @[[SHARED_ANY]] to ptr), align 4
+
+// CHECK: define {{.*}} void @use_priv()
+// CHECK: store i32 1, ptr addrspacecast (ptr addrspace(3) @[[SHARED_PRIV]] to ptr), align 4
+
+// CHECK: define {{.*}} void @pass_by_ref()
+// CHECK: call void @take(ptr addrspacecast (ptr addrspace(3) @[[SHARED_ANY]] to ptr))
+
 // CHECK: define {{.*}} amdgpu_kernel void @__omp_offloading_{{.*}}_{{.*}}__QQmain_{{.*}}(ptr %{{.*}}, ptr %{{.*}}) #{{[0-9]+}} {
 // CHECK:        %[[LOAD:.*]] = load i32, ptr %{{.*}}, align 4
-// CHECK-NEXT :  store i32 %[[LOAD]], ptr addrspace(3) @[[SHARED_ANY]], align 4
+// CHECK-NEXT :  store i32 %[[LOAD]], ptr addrspacecast (ptr addrspace(3) @[[SHARED_ANY]] to ptr), align 4
 // CHECK-NEXT :  store i32 %[[LOAD]], ptr @global_host, align 4
-// CHECK-NEXT :  store i32 %[[LOAD]], ptr addrspace(3) @[[SHARED_NOHOST]], align 4
+// CHECK-NEXT :  store i32 %[[LOAD]], ptr addrspacecast (ptr addrspace(3) @[[SHARED_NOHOST]] to ptr), align 4
 
-// CHECK: store i32 %{{.*}}, ptr addrspace(3) @[[SHARED_TEAMS]], align 4
+// CHECK: store i32 %{{.*}}, ptr addrspacecast (ptr addrspace(3) @[[SHARED_TEAMS]] to ptr), align 4

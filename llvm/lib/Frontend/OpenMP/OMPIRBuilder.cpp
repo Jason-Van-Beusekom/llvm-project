@@ -8712,6 +8712,23 @@ CallInst *OpenMPIRBuilder::createCachedThreadPrivate(
   return createRuntimeFunctionCall(Fn, Args);
 }
 
+CallInst *OpenMPIRBuilder::createGroupprivate(const LocationDescription &Loc,
+                                              llvm::Value *Pointer,
+                                              llvm::ConstantInt *Size,
+                                              const llvm::Twine &Name) {
+  IRBuilder<>::InsertPointGuard IPG(Builder);
+  updateToLocation(Loc);
+
+  uint32_t SrcLocStrSize;
+  Constant *SrcLocStr = getOrCreateSrcLocStr(Loc, SrcLocStrSize);
+  Value *Ident = getOrCreateIdent(SrcLocStr, SrcLocStrSize);
+  Value *ThreadId = getOrCreateThreadID(Ident);
+  llvm::Value *Args[] = {Ident, ThreadId, Pointer, Size};
+
+  Function *Fn = getOrCreateRuntimeFunctionPtr(OMPRTL___kmpc_groupprivate);
+  return createRuntimeFunctionCall(Fn, Args, Name.str());
+}
+
 Constant *OpenMPIRBuilder::emitKernelEnvironment(
     const LocationDescription &Loc,
     const llvm::OpenMPIRBuilder::TargetKernelDefaultAttrs &Attrs) {
@@ -10265,7 +10282,21 @@ static Error emitTargetCall(
     SmallVector<Value *> FallbackArgs(Args.begin(), Args.end());
     FallbackArgs.push_back(
         Constant::getNullValue(PointerType::getUnqual(Builder.getContext())));
+    // A target region executed on the host is its own contention group.
+    uint32_t SrcLocStrSize;
+    Constant *SrcLocStr = OMPBuilder.getOrCreateSrcLocStr(
+        Builder.getCurrentDebugLocation(), SrcLocStrSize);
+    Value *Ident = OMPBuilder.getOrCreateIdent(SrcLocStr, SrcLocStrSize);
+    Value *ThreadId = OMPBuilder.getOrCreateThreadID(Ident);
+    OMPBuilder.createRuntimeFunctionCall(
+        OMPBuilder.getOrCreateRuntimeFunctionPtr(
+            OMPRTL___kmpc_target_cgroup_begin),
+        {Ident, ThreadId});
     OMPBuilder.createRuntimeFunctionCall(OutlinedFn, FallbackArgs);
+    OMPBuilder.createRuntimeFunctionCall(
+        OMPBuilder.getOrCreateRuntimeFunctionPtr(
+            OMPRTL___kmpc_target_cgroup_end),
+        {Ident, ThreadId});
     return Builder.saveIP();
   };
 

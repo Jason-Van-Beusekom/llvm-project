@@ -31,16 +31,39 @@ module attributes {omp.is_target_device = false} {
     }
     llvm.return
   }
+
+  // The lookup happens inside the region's contention group.
+  llvm.mlir.global internal @gp() : i32
+  llvm.func @omp_target_groupprivate() {
+    omp.target kernel_type(generic) {
+      %0 = omp.groupprivate @gp device_type(any) : !llvm.ptr
+      %1 = llvm.mlir.constant(1 : i32) : i32
+      llvm.store %1, %0 : i32, !llvm.ptr
+      omp.terminator
+    }
+    llvm.return
+  }
 }
 
 // CHECK: define void @omp_target_region_()
 // CHECK-NOT: call i32 @__tgt_target_kernel({{.*}})
-// CHECK: call void @__omp_offloading_[[DEV:.*]]_[[FIL:.*]]_omp_target_region__l[[LINE1:.*]](ptr %{{.*}}, ptr %{{.*}}, ptr %{{.*}}, ptr null)
+// CHECK: call void @__kmpc_target_cgroup_begin(ptr @{{.*}}, i32 %{{.*}})
+// CHECK-NEXT: call void @__omp_offloading_[[DEV:.*]]_[[FIL:.*]]_omp_target_region__l[[LINE1:.*]](ptr %{{.*}}, ptr %{{.*}}, ptr %{{.*}}, ptr null)
+// CHECK-NEXT: call void @__kmpc_target_cgroup_end(ptr @{{.*}}, i32 %{{.*}})
 // CHECK-NEXT: ret void
 
 // CHECK: define void @omp_target_no_map()
 // CHECK-NOT: call i32 @__tgt_target_kernel({{.*}})
-// CHECK: call void @__omp_offloading_[[DEV]]_[[FIL]]_omp_target_no_map_l[[LINE2:.*]](ptr null)
+// CHECK: call void @__kmpc_target_cgroup_begin(ptr @{{.*}}, i32 %{{.*}})
+// CHECK-NEXT: call void @__omp_offloading_[[DEV]]_[[FIL]]_omp_target_no_map_l[[LINE2:.*]](ptr null)
+// CHECK-NEXT: call void @__kmpc_target_cgroup_end(ptr @{{.*}}, i32 %{{.*}})
+// CHECK-NEXT: ret void
+
+// CHECK: define void @omp_target_groupprivate()
+// CHECK-NOT: call i32 @__tgt_target_kernel({{.*}})
+// CHECK: call void @__kmpc_target_cgroup_begin(ptr @{{.*}}, i32 %{{.*}})
+// CHECK-NEXT: call void @__omp_offloading_[[DEV]]_[[FIL]]_omp_target_groupprivate_l[[LINE3:.*]](ptr null)
+// CHECK-NEXT: call void @__kmpc_target_cgroup_end(ptr @{{.*}}, i32 %{{.*}})
 // CHECK-NEXT: ret void
 
 // CHECK: define internal void @__omp_offloading_[[DEV]]_[[FIL]]_omp_target_region__l[[LINE1]](ptr %[[ADDR_A:.*]], ptr %[[ADDR_B:.*]], ptr %[[ADDR_C:.*]], ptr %{{.*}})
@@ -51,3 +74,8 @@ module attributes {omp.is_target_device = false} {
 
 // CHECK: define internal void @__omp_offloading_[[DEV]]_[[FIL]]_omp_target_no_map_l[[LINE2]](ptr %{{.*}})
 // CHECK: ret void
+
+// CHECK: define internal void @__omp_offloading_[[DEV]]_[[FIL]]_omp_target_groupprivate_l[[LINE3]](ptr %{{.*}})
+// CHECK: %[[TID:.*]] = call i32 @__kmpc_global_thread_num(ptr @{{.*}})
+// CHECK: %[[GP:.*]] = call ptr @__kmpc_groupprivate(ptr @{{.*}}, i32 %[[TID]], ptr @gp, i64 4)
+// CHECK: store i32 1, ptr %[[GP]], align 4

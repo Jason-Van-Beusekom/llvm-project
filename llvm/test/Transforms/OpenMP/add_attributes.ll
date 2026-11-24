@@ -619,6 +619,12 @@ declare ptr @__kmpc_threadprivate_cached(ptr, i32, ptr, i64, ptr)
 
 declare void @__kmpc_threadprivate_register(ptr, ptr, ptr, ptr, ptr)
 
+declare ptr @__kmpc_groupprivate(ptr, i32, ptr, i64)
+
+declare void @__kmpc_target_cgroup_begin(ptr, i32)
+
+declare void @__kmpc_target_cgroup_end(ptr, i32)
+
 declare void @__kmpc_doacross_init(ptr, i32, i32, ptr)
 
 declare void @__kmpc_doacross_wait(ptr, i32, ptr)
@@ -1217,6 +1223,15 @@ declare i32 @__tgt_target_kernel_nowait(ptr, i64, i32, i32, ptr, ptr, i32, ptr, 
 
 ; CHECK: ; Function Attrs: nounwind
 ; CHECK-NEXT: declare void @__kmpc_threadprivate_register(ptr, ptr, ptr, ptr, ptr)
+
+; CHECK: ; Function Attrs: nounwind
+; CHECK-NEXT: declare ptr @__kmpc_groupprivate(ptr, i32, ptr, i64)
+
+; CHECK: ; Function Attrs: convergent nounwind
+; CHECK-NEXT: declare void @__kmpc_target_cgroup_begin(ptr, i32)
+
+; CHECK: ; Function Attrs: convergent nounwind
+; CHECK-NEXT: declare void @__kmpc_target_cgroup_end(ptr, i32)
 
 ; CHECK: ; Function Attrs: convergent nounwind
 ; CHECK-NEXT: declare void @__kmpc_doacross_init(ptr, i32, i32, ptr)
@@ -1865,6 +1880,15 @@ declare i32 @__tgt_target_kernel_nowait(ptr, i64, i32, i32, ptr, ptr, i32, ptr, 
 
 ; OPTIMISTIC: ; Function Attrs: nofree nosync nounwind willreturn
 ; OPTIMISTIC-NEXT: declare void @__kmpc_threadprivate_register(ptr nofree readonly captures(none), ptr, ptr nofree readonly captures(none), ptr nofree readonly captures(none), ptr nofree readonly captures(none))
+
+; OPTIMISTIC: ; Function Attrs: nofree nosync nounwind willreturn
+; OPTIMISTIC-NEXT: declare ptr @__kmpc_groupprivate(ptr nofree readonly captures(none), i32, ptr, i64)
+
+; OPTIMISTIC: ; Function Attrs: convergent nounwind
+; OPTIMISTIC-NEXT: declare void @__kmpc_target_cgroup_begin(ptr nofree readonly captures(none), i32)
+
+; OPTIMISTIC: ; Function Attrs: convergent nounwind
+; OPTIMISTIC-NEXT: declare void @__kmpc_target_cgroup_end(ptr nofree readonly captures(none), i32)
 
 ; OPTIMISTIC: ; Function Attrs: convergent nounwind
 ; OPTIMISTIC-NEXT: declare void @__kmpc_doacross_init(ptr nofree readonly captures(none), i32, i32, ptr)
@@ -2532,6 +2556,15 @@ declare i32 @__tgt_target_kernel_nowait(ptr, i64, i32, i32, ptr, ptr, i32, ptr, 
 
 ; EXT: ; Function Attrs: nounwind
 ; EXT-NEXT: declare void @__kmpc_threadprivate_register(ptr, ptr, ptr, ptr, ptr)
+
+; EXT: ; Function Attrs: nounwind
+; EXT-NEXT: declare ptr @__kmpc_groupprivate(ptr, i32 signext, ptr, i64)
+
+; EXT: ; Function Attrs: convergent nounwind
+; EXT-NEXT: declare void @__kmpc_target_cgroup_begin(ptr, i32 signext)
+
+; EXT: ; Function Attrs: convergent nounwind
+; EXT-NEXT: declare void @__kmpc_target_cgroup_end(ptr, i32 signext)
 
 ; EXT: ; Function Attrs: convergent nounwind
 ; EXT-NEXT: declare void @__kmpc_doacross_init(ptr, i32 signext, i32 signext, ptr)

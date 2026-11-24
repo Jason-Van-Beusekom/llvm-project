@@ -3624,6 +3624,18 @@ public:
                             llvm::Value *Pointer, llvm::ConstantInt *Size,
                             const llvm::Twine &Name = Twine(""));
 
+  /// Create a runtime call for __kmpc_groupprivate, returning the calling
+  /// task's contention group copy of a groupprivate variable.
+  ///
+  /// \param Loc The insert and source location description.
+  /// \param Pointer pointer to the original variable
+  /// \param Size size of the variable in bytes
+  /// \param Name Name of the call instruction
+  LLVM_ABI CallInst *createGroupprivate(const LocationDescription &Loc,
+                                        llvm::Value *Pointer,
+                                        llvm::ConstantInt *Size,
+                                        const llvm::Twine &Name = Twine(""));
+
   /// Create a runtime call for __tgt_interop_init
   ///
   /// \param Loc The insert and source location description.

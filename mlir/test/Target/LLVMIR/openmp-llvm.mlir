@@ -4351,12 +4351,12 @@ llvm.func @omp_groupprivate_device() attributes {
 // CHECK-DAG: @any = internal global i32 undef
 // CHECK-DAG: @host = internal global i32 undef
 // CHECK-DAG: @nohost = internal global i32 undef
-// CHECK-DAG: @[[SHARED_ANY:any.*]] = internal addrspace(3) global i32 poison
-// CHECK-DAG: @[[SHARED_NOHOST:nohost.*]] = internal addrspace(3) global i32 poison
+// CHECK-DAG: @[[SHARED_ANY:any.*]] = linkonce_odr hidden addrspace(3) global i32 poison
+// CHECK-DAG: @[[SHARED_NOHOST:nohost.*]] = linkonce_odr hidden addrspace(3) global i32 poison
 // CHECK: define hidden void @omp_groupprivate_device()
-// CHECK: store i32 1, ptr addrspace(3) @[[SHARED_ANY]], align 4
+// CHECK: store i32 1, ptr addrspacecast (ptr addrspace(3) @[[SHARED_ANY]] to ptr), align 4
 // CHECK: store i32 1, ptr @host, align 4
-// CHECK: store i32 1, ptr addrspace(3) @[[SHARED_NOHOST]], align 4
+// CHECK: store i32 1, ptr addrspacecast (ptr addrspace(3) @[[SHARED_NOHOST]] to ptr), align 4
 // CHECK: ret void
 
 // -----
@@ -4379,13 +4379,53 @@ llvm.func @omp_groupprivate_host() {
 }
 }
 
+// nohost variables use the original on the host.
 // CHECK-DAG: @any1 = internal global i32 undef
 // CHECK-DAG: @host1 = internal global i32 undef
 // CHECK-DAG: @nohost1 = internal global i32 undef
 // CHECK-LABEL: define void @omp_groupprivate_host()
-// CHECK: store i32 1, ptr @any1, align 4
-// CHECK: store i32 1, ptr @host1, align 4
+// CHECK: %[[TID:.*]] = call i32 @__kmpc_global_thread_num(ptr @{{.*}})
+// CHECK: %[[ANY:.*]] = call ptr @__kmpc_groupprivate(ptr @{{.*}}, i32 %[[TID]], ptr @any1, i64 4)
+// CHECK: store i32 1, ptr %[[ANY]], align 4
+// CHECK: %[[TID2:.*]] = call i32 @__kmpc_global_thread_num(ptr @{{.*}})
+// CHECK: %[[HOST:.*]] = call ptr @__kmpc_groupprivate(ptr @{{.*}}, i32 %[[TID2]], ptr @host1, i64 4)
+// CHECK: store i32 1, ptr %[[HOST]], align 4
 // CHECK: store i32 1, ptr @nohost1, align 4
 // CHECK: ret void
+
+// -----
+
+// The teams lookup is in the outlined function, i.e. per team.
+module attributes {omp.is_target_device = false} {
+llvm.mlir.global internal @gp_arr() : !llvm.array<8 x f64>
+llvm.func @omp_groupprivate_teams_host(%v : f64) {
+  omp.teams {
+    %0 = omp.groupprivate @gp_arr device_type(any) : !llvm.ptr
+    llvm.store %v, %0 : f64, !llvm.ptr
+    omp.terminator
+  }
+  llvm.return
+}
+llvm.func @omp_groupprivate_routine_host() -> f64 {
+  %0 = omp.groupprivate @gp_arr device_type(any) : !llvm.ptr
+  %1 = llvm.load %0 : !llvm.ptr -> f64
+  llvm.return %1 : f64
+}
+}
+
+// CHECK-LABEL: define void @omp_groupprivate_teams_host(double %{{.*}})
+// CHECK-NOT: @__kmpc_groupprivate
+// CHECK: call void {{.*}} @__kmpc_fork_teams(ptr @{{.*}}, i32 1, ptr @omp_groupprivate_teams_host..omp_par, ptr %{{.*}})
+// CHECK: ret void
+
+// CHECK-LABEL: define internal void @omp_groupprivate_teams_host..omp_par
+// CHECK: %[[TID:.*]] = call i32 @__kmpc_global_thread_num(ptr @{{.*}})
+// CHECK: %[[GP:.*]] = call ptr @__kmpc_groupprivate(ptr @{{.*}}, i32 %[[TID]], ptr @gp_arr, i64 64)
+// CHECK: store double %{{.*}}, ptr %[[GP]], align 8
+
+// CHECK-LABEL: define double @omp_groupprivate_routine_host()
+// CHECK: %[[TID:.*]] = call i32 @__kmpc_global_thread_num(ptr @{{.*}})
+// CHECK: %[[GP:.*]] = call ptr @__kmpc_groupprivate(ptr @{{.*}}, i32 %[[TID]], ptr @gp_arr, i64 64)
+// CHECK: load double, ptr %[[GP]], align 8
 
 // -----

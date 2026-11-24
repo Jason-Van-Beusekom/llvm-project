@@ -2849,15 +2849,17 @@ def IteratorOp : OpenMP_Op<"iterator", [AttrSizedOperandSegments],
 //===----------------------------------------------------------------------===//
 
 def GroupprivateOp : OpenMP_Op<"groupprivate",
-    [Pure, DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+    [DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
   let summary = "groupprivate directive";
   let description = [{
     The groupprivate directive specifies that variables are replicated, with
-    each group having its own copy.
+    each contention group having its own copy.
 
     This operation takes a symbol reference to a global variable and returns
-    the address of its groupprivate copy. The referenced symbol must exist and
-    must not be a function.
+    the address of the executing task's contention group copy. The referenced
+    symbol must exist and must not be a function. The result depends on the
+    enclosing contention group (e.g. `omp.teams`), so the operation is not
+    `Pure`.
 
     The optional `device_type` attribute specifies where the groupprivate
     storage should be allocated (host, nohost, or any).

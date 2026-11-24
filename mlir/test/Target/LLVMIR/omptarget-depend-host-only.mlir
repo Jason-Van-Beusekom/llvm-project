@@ -39,7 +39,9 @@ module attributes {omp.is_target_device = false} {
 // CHECK-NEXT:  ret void
 
 // CHECK: define internal void @omp_target_depend_..omp_par
-// CHECK: call void @__omp_offloading_[[DEV:.*]]_[[FIL:.*]]_omp_target_depend__l[[LINE:.*]](ptr {{.*}}, ptr null)
+// CHECK: call void @__kmpc_target_cgroup_begin(ptr @{{.*}}, i32 %{{.*}})
+// CHECK-NEXT: call void @__omp_offloading_[[DEV:.*]]_[[FIL:.*]]_omp_target_depend__l[[LINE:.*]](ptr {{.*}}, ptr null)
+// CHECK-NEXT: call void @__kmpc_target_cgroup_end(ptr @{{.*}}, i32 %{{.*}})
 // CHECK-NEXT: br label %[[BLOCK_AFTER_TARGET_TASK_BODY:.*]]
 // CHECK: [[BLOCK_AFTER_TARGET_TASK_BODY]]:
 // CHECK-NEXT: ret void

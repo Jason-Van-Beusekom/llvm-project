@@ -36,7 +36,9 @@ module attributes {omp.is_target_device = false} {
 // Verify that we directly emit a call to the "target" region's body from the
 // parent function of the the `omp.target` op.
 // CHECK: define internal void @omp_target_nowait_..omp_par
-// CHECK: call void @__omp_offloading_[[DEV:.*]]_[[FIL:.*]]_omp_target_nowait__l[[LINE:.*]](ptr {{.*}}, ptr null)
+// CHECK: call void @__kmpc_target_cgroup_begin(ptr @{{.*}}, i32 %{{.*}})
+// CHECK-NEXT: call void @__omp_offloading_[[DEV:.*]]_[[FIL:.*]]_omp_target_nowait__l[[LINE:.*]](ptr {{.*}}, ptr null)
+// CHECK-NEXT: call void @__kmpc_target_cgroup_end(ptr @{{.*}}, i32 %{{.*}})
 // CHECK-NEXT: br label %[[BLOCK_AFTER_TARGET_TASK_BODY:.*]]
 // CHECK: [[BLOCK_AFTER_TARGET_TASK_BODY]]:
 // CHECK-NEXT: ret void

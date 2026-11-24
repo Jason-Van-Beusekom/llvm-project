@@ -43,7 +43,9 @@ module attributes {omp.is_target_device = false, omp.target_triples = ["amdgcn-a
 // HOST-NEXT:    %[[CMP:.*]] = icmp ne i32 %[[RESULT]], 0
 // HOST-NEXT:    br i1 %[[CMP]], label %[[OFFLOAD_FAILED:.*]], label %{{.*}}
 // HOST:       [[OFFLOAD_FAILED]]:
-// HOST:         call void @[[TARGET_OUTLINE:.*]]({{.*}})
+// HOST:         call void @__kmpc_target_cgroup_begin({{.*}})
+// HOST-NEXT:    call void @[[TARGET_OUTLINE:.*]]({{.*}})
+// HOST-NEXT:    call void @__kmpc_target_cgroup_end({{.*}})
 
 // HOST:       define internal void @[[TARGET_OUTLINE]]
 // HOST:         call void{{.*}}@__kmpc_fork_teams({{.*}}, ptr @[[TEAMS_OUTLINE:.*]], {{.*}})
