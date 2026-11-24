@@ -147,6 +147,21 @@ func.func @threadprivate(%arg0: i32, %arg1: !fir.ref<i32>) {
 
 // -----
 
+fir.global @gp_var : i32
+
+// CHECK-LABEL: func.func @groupprivate(
+// CHECK-SAME: %[[ARG_0:.*]]: i32
+func.func @groupprivate(%arg0: i32) {
+  // CHECK-NOT: omp.groupprivate
+  // CHECK: %[[ADDR:.*]] = fir.address_of(@gp_var) : !fir.ref<i32>
+  %0 = omp.groupprivate @gp_var device_type (any) : !fir.ref<i32>
+  // CHECK: fir.store %[[ARG_0]] to %[[ADDR]]
+  fir.store %arg0 to %0 : !fir.ref<i32>
+  return
+}
+
+// -----
+
 // CHECK-LABEL: func.func @multi_block(
 // CHECK-SAME: %[[ARG_0:.*]]: i32, %[[ARG_1:.*]]: !fir.ref<i32>, %[[ARG_3:.*]]: i1
 func.func @multi_block(%funcArg0: i32, %funcArg1: !fir.ref<i32>, %6: i1) {

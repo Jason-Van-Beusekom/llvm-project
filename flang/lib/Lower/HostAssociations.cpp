@@ -630,11 +630,15 @@ void Fortran::lower::HostAssociations::internalProcedureBindings(
     for (const auto *variable : llvm::reverse(globalBindings)) {
       Fortran::lower::instantiateVariable(converter, *variable, symMap,
                                           storeMap);
-      // Generate threadprivate Op for host associated variables.
-      if (variable->hasSymbol() &&
-          variable->getSymbol().test(
+      // Generate threadprivate/groupprivate Ops for host associated variables.
+      if (!variable->hasSymbol())
+        continue;
+      if (variable->getSymbol().test(
               Fortran::semantics::Symbol::Flag::OmpThreadprivate))
         Fortran::lower::genThreadprivateOp(converter, *variable);
+      if (variable->getSymbol().test(
+              Fortran::semantics::Symbol::Flag::OmpGroupPrivate))
+        Fortran::lower::genGroupprivateOp(converter, *variable);
     }
   }
   if (tupleSymbols.empty())

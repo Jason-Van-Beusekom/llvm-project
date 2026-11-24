@@ -1,6 +1,7 @@
 !RUN: %flang_fc1 -emit-hlfir -fopenmp -fopenmp-version=60 %s -o - | FileCheck %s
 
 ! Test lowering of groupprivate directive to omp.groupprivate.
+! Every instantiation is looked up; teams and target regions redo the lookup.
 
 ! CHECK-DAG: fir.global common @blk_
 ! CHECK-DAG: fir.global common @blka_
@@ -328,3 +329,147 @@ subroutine test_target_teams_one_groupprivate()
     x = 10
   !$omp end target teams
 end subroutine
+
+! Test 15: reference outside of any teams region.
+! CHECK-LABEL: func.func @_QPtest_outside_teams_groupprivate
+! CHECK-NOT:     omp.teams
+! CHECK:         %[[GP:.*]] = omp.groupprivate @_QMmEx device_type (any) : !fir.ref<i32>
+! CHECK:         %[[DECL:.*]]:2 = hlfir.declare %[[GP]] uniq_name("_QMmEx") : (!fir.ref<i32>) -> (!fir.ref<i32>, !fir.ref<i32>)
+! CHECK:         hlfir.assign %{{.*}} to %[[DECL]]#0 : i32, !fir.ref<i32>
+subroutine test_outside_teams_groupprivate(v)
+  use m
+  integer :: v
+  x = v
+end subroutine
+
+! Test 16: common block member outside of teams: one lookup for the block.
+! CHECK-LABEL: func.func @_QPtest_outside_teams_common
+! CHECK:         %[[GP:.*]] = omp.groupprivate @blk_ device_type (any) : !fir.ref<!fir.array<12xi8>>
+! CHECK:         hlfir.declare %{{.*}} storage(%[[GP]][0]) uniq_name("_QMm2Ecb_x")
+! CHECK:         %[[DECL_Y:.*]]:2 = hlfir.declare %{{.*}} storage(%[[GP]][4]) uniq_name("_QMm2Ecb_y")
+! CHECK:         hlfir.declare %{{.*}} storage(%[[GP]][8]) uniq_name("_QMm2Ecb_z")
+! CHECK-NOT:     omp.groupprivate
+! CHECK:         hlfir.assign %{{.*}} to %[[DECL_Y]]#0 : i32, !fir.ref<i32>
+subroutine test_outside_teams_common(v)
+  use m2
+  integer :: v
+  cb_y = v
+end subroutine
+
+! Test 17: references before/after teams use the entry lookup.
+! CHECK-LABEL: func.func @_QPtest_before_and_inside_teams
+! CHECK:         %[[GP:.*]] = omp.groupprivate @_QMmEx device_type (any) : !fir.ref<i32>
+! CHECK:         %[[DECL:.*]]:2 = hlfir.declare %[[GP]] uniq_name("_QMmEx")
+! CHECK:         %[[C1:.*]] = arith.constant 1 : i32
+! CHECK:         hlfir.assign %[[C1]] to %[[DECL]]#0 : i32, !fir.ref<i32>
+! CHECK:         omp.teams {
+! CHECK:           %[[GP_T:.*]] = omp.groupprivate @_QMmEx device_type (any) : !fir.ref<i32>
+! CHECK:           %[[DECL_T:.*]]:2 = hlfir.declare %[[GP_T]] uniq_name("_QMmEx")
+! CHECK:           %[[C2:.*]] = arith.constant 2 : i32
+! CHECK:           hlfir.assign %[[C2]] to %[[DECL_T]]#0 : i32, !fir.ref<i32>
+! CHECK:           omp.terminator
+! CHECK:         }
+! CHECK:         %[[C3:.*]] = arith.constant 3 : i32
+! CHECK:         hlfir.assign %[[C3]] to %[[DECL]]#0 : i32, !fir.ref<i32>
+subroutine test_before_and_inside_teams()
+  use m
+  x = 1
+  !$omp teams
+    x = 2
+  !$omp end teams
+  x = 3
+end subroutine
+
+! Test 19: internal procedure using host-associated groupprivate variables.
+! CHECK-LABEL: func.func private @_QFtest_host_assocPinner
+! CHECK-DAG:     %[[GP_S:.*]] = omp.groupprivate @_QFtest_host_assocEs device_type (any) : !fir.ref<i32>
+! CHECK-DAG:     %[[GP_X:.*]] = omp.groupprivate @_QMmEx device_type (any) : !fir.ref<i32>
+! CHECK-DAG:     %[[DECL_S:.*]]:2 = hlfir.declare %[[GP_S]] uniq_name("_QFtest_host_assocEs")
+! CHECK-DAG:     %[[DECL_X:.*]]:2 = hlfir.declare %[[GP_X]] uniq_name("_QMmEx")
+! CHECK:         hlfir.assign %{{.*}} to %[[DECL_X]]#0 : i32, !fir.ref<i32>
+! CHECK:         hlfir.assign %{{.*}} to %[[DECL_S]]#0 : i32, !fir.ref<i32>
+subroutine test_host_assoc()
+  use m
+  integer, save :: s
+  !$omp groupprivate(s)
+  !$omp teams
+    call inner()
+  !$omp end teams
+contains
+  subroutine inner()
+    x = 1
+    s = 2
+  end subroutine
+end subroutine
+
+! Test 20: shape and length of the copies are rebuilt inside target regions,
+! which cannot use values defined outside of them.
+module m_arr
+  integer :: ga(10)
+  character(len=8) :: gc
+  character(len=6), allocatable :: gca
+  !$omp groupprivate(ga, gc, gca)
+end module
+
+! CHECK-LABEL: func.func @_QPtest_target_array_char
+! CHECK:         omp.target
+! CHECK:           %[[GA:.*]] = omp.groupprivate @_QMm_arrEga device_type (any) : !fir.ref<!fir.array<10xi32>>
+! CHECK:           %[[C10:.*]] = arith.constant 10 : index
+! CHECK:           %[[SHAPE:.*]] = fir.shape %[[C10]] : (index) -> !fir.shape<1>
+! CHECK:           hlfir.declare %[[GA]](%[[SHAPE]]) uniq_name("_QMm_arrEga")
+! CHECK:           %[[GC:.*]] = omp.groupprivate @_QMm_arrEgc device_type (any) : !fir.ref<!fir.char<1,8>>
+! CHECK:           %[[C8:.*]] = arith.constant 8 : index
+! CHECK:           hlfir.declare %[[GC]] typeparams %[[C8]] uniq_name("_QMm_arrEgc")
+! CHECK:           %[[GCA:.*]] = omp.groupprivate @_QMm_arrEgca device_type (any)
+! CHECK:           %[[C6:.*]] = arith.constant 6 : index
+! CHECK:           hlfir.declare %[[GCA]] typeparams %[[C6]] {{.*}}uniq_name("_QMm_arrEgca")
+subroutine test_target_array_char()
+  use m_arr
+  !$omp target
+    ga(1) = 3
+    gc = 'x'
+    gca = 'y'
+  !$omp end target
+end subroutine
+
+! Test 19: A private copy made by a data-sharing clause is not replaced by the
+! group's copy.
+! CHECK-LABEL: func.func @_QPtest_teams_private_groupprivate
+! CHECK:         %[[GP:.*]] = omp.groupprivate @_QMmEx device_type (any) : !fir.ref<i32>
+! CHECK:         %[[OUTER:.*]]:2 = hlfir.declare %[[GP]] uniq_name("_QMmEx")
+! CHECK:         omp.teams {
+! CHECK-NOT:       omp.groupprivate
+! CHECK:           %[[PDECL:.*]]:2 = hlfir.declare %{{.*}} uniq_name("_QMmEx")
+! CHECK:           %[[INIT:.*]] = fir.load %[[OUTER]]#0
+! CHECK:           hlfir.assign %[[INIT]] to %[[PDECL]]#0 : i32, !fir.ref<i32>
+! CHECK:           hlfir.assign %{{.*}} to %[[PDECL]]#0 : i32, !fir.ref<i32>
+subroutine test_teams_private_groupprivate()
+  use m
+  !$omp teams firstprivate(x)
+    x = 100
+  !$omp end teams
+end subroutine
+
+! CHECK-LABEL: func.func @_QPtest_target_private_groupprivate
+! CHECK:         omp.target kernel_type(generic) private(@{{.*}} %{{.*}} -> %[[PRIV:.*]] : !fir.ref<i32>) {
+! CHECK-NOT:       omp.groupprivate
+! CHECK:           %[[PDECL:.*]]:2 = hlfir.declare %[[PRIV]] uniq_name("_QMmEx")
+! CHECK:           hlfir.assign %{{.*}} to %[[PDECL]]#0 : i32, !fir.ref<i32>
+subroutine test_target_private_groupprivate()
+  use m
+  !$omp target private(x)
+    x = 100
+  !$omp end target
+end subroutine
+
+! Test 18: main program variable (implicit SAVE).
+! CHECK-LABEL: func.func @_QQmain
+! CHECK:         %[[GP:.*]] = omp.groupprivate @_QFEpv device_type (any) : !fir.ref<i32>
+! CHECK:         %[[DECL:.*]]:2 = hlfir.declare %[[GP]] uniq_name("_QFEpv")
+! CHECK:         hlfir.assign %{{.*}} to %[[DECL]]#0 : i32, !fir.ref<i32>
+! CHECK:       fir.global internal @_QFEpv : i32
+program test_main_program_groupprivate
+  integer, save :: pv
+  !$omp groupprivate(pv)
+  pv = 5
+end program

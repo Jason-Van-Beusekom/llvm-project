@@ -1251,46 +1251,98 @@ toMLIRDeclareTargetDeviceType(Fortran::common::OmpDeviceType deviceType) {
   llvm_unreachable("invalid OmpDeviceType");
 }
 
+// Returns a null value if sym (a variable or common block) has no fir.global.
+static mlir::Value
+genGroupprivateOpForSymbol(lower::AbstractConverter &converter,
+                           mlir::Location loc, const semantics::Symbol &sym) {
+  fir::FirOpBuilder &firOpBuilder = converter.getFirOpBuilder();
+  fir::GlobalOp global = converter.getModuleOp().lookupSymbol<fir::GlobalOp>(
+      converter.mangleName(sym));
+  if (!global)
+    return mlir::Value();
+
+  // The device_type modifier was recorded on the symbol during semantic
+  // analysis.
+  mlir::omp::DeclareTargetDeviceType deviceType =
+      mlir::omp::DeclareTargetDeviceType::any;
+  Fortran::common::visit(
+      [&](auto &&details) {
+        using TypeD = llvm::remove_cvref_t<decltype(details)>;
+        if constexpr (std::is_base_of_v<semantics::WithOmpDeclarative, TypeD>) {
+          if (auto dt = details.ompGroupprivateDeviceType())
+            deviceType = toMLIRDeclareTargetDeviceType(*dt);
+        }
+      },
+      sym.GetUltimate().details());
+  return mlir::omp::GroupprivateOp::create(
+      firOpBuilder, loc, global.resultType(), global.getSymbol(),
+      mlir::omp::DeclareTargetDeviceTypeAttr::get(firOpBuilder.getContext(),
+                                                  deviceType));
+}
+
+// Bind val like the enclosing binding sexv. Its extents and lengths are
+// constants (groupprivate variables are SAVE) that may be defined outside the
+// current region, which a target region cannot use: clone them.
+static fir::ExtendedValue
+getGroupprivateExtendedValue(fir::FirOpBuilder &builder,
+                             const fir::ExtendedValue &sexv, mlir::Value val) {
+  auto remat = [&](mlir::Value v) -> mlir::Value {
+    mlir::Operation *def = v ? v.getDefiningOp() : nullptr;
+    if (!def || !def->hasTrait<mlir::OpTrait::ConstantLike>() ||
+        builder.getRegion().isAncestor(def->getParentRegion()))
+      return v;
+    return builder.clone(*def)->getResult(0);
+  };
+  auto rematAll = [&](llvm::ArrayRef<mlir::Value> vals) {
+    return llvm::map_to_vector(vals, remat);
+  };
+  return sexv.match(
+      [&](const fir::ArrayBoxValue &box) -> fir::ExtendedValue {
+        return fir::ArrayBoxValue(val, rematAll(box.getExtents()),
+                                  rematAll(box.getLBounds()));
+      },
+      [&](const fir::CharBoxValue &box) -> fir::ExtendedValue {
+        return fir::CharBoxValue(val, remat(box.getLen()));
+      },
+      [&](const fir::CharArrayBoxValue &box) -> fir::ExtendedValue {
+        return fir::CharArrayBoxValue(val, remat(box.getLen()),
+                                      rematAll(box.getExtents()),
+                                      rematAll(box.getLBounds()));
+      },
+      [&](const fir::MutableBoxValue &box) -> fir::ExtendedValue {
+        return fir::MutableBoxValue(val, rematAll(box.nonDeferredLenParams()),
+                                    {});
+      },
+      [&](const auto &) { return getExtendedValue(sexv, val); });
+}
+
+// True if v is still the original variable or a groupprivate lookup of it, as
+// opposed to a private copy or reduction variable bound by a data-sharing
+// clause, which must not be replaced.
+static bool isGroupprivateBinding(mlir::Value v) {
+  while (mlir::Operation *def = v ? v.getDefiningOp() : nullptr) {
+    if (mlir::isa<mlir::omp::GroupprivateOp, fir::AddrOfOp>(def))
+      return true;
+    if (auto declare = mlir::dyn_cast<hlfir::DeclareOp>(def))
+      v = declare.getMemref();
+    else if (auto convert = mlir::dyn_cast<fir::ConvertOp>(def))
+      v = convert.getValue();
+    else if (auto coord = mlir::dyn_cast<fir::CoordinateOp>(def))
+      v = coord.getRef();
+    else
+      return false;
+  }
+  return false;
+}
+
+// teams and target regions start a new contention group, so redo the lookups
+// done in the enclosing scope (genGroupprivateOp).
 static void groupprivatizeVars(lower::AbstractConverter &converter,
                                lower::pft::Evaluation &eval) {
   fir::FirOpBuilder &firOpBuilder = converter.getFirOpBuilder();
   mlir::Location currentLocation = converter.getCurrentLocation();
   mlir::OpBuilder::InsertionGuard guard(firOpBuilder);
   firOpBuilder.setInsertionPointToStart(firOpBuilder.getAllocaBlock());
-
-  auto module = converter.getModuleOp();
-
-  // Create a groupprivate operation for the symbol.
-  auto genGroupprivateOp = [&](const semantics::Symbol &sym) -> mlir::Value {
-    std::string globalName = converter.mangleName(sym);
-    fir::GlobalOp global = module.lookupSymbol<fir::GlobalOp>(globalName);
-    if (!global)
-      return mlir::Value();
-
-    // The device_type modifier was recorded on the symbol during semantic
-    // analysis.
-    mlir::omp::DeclareTargetDeviceType deviceTypeEnum =
-        mlir::omp::DeclareTargetDeviceType::any;
-    Fortran::common::visit(
-        [&](auto &&details) {
-          using TypeD = llvm::remove_cvref_t<decltype(details)>;
-          if constexpr (std::is_base_of_v<semantics::WithOmpDeclarative,
-                                          TypeD>) {
-            if (auto dt = details.ompGroupprivateDeviceType())
-              deviceTypeEnum = toMLIRDeclareTargetDeviceType(*dt);
-          }
-        },
-        sym.GetUltimate().details());
-    mlir::omp::DeclareTargetDeviceTypeAttr deviceTypeAttr =
-        mlir::omp::DeclareTargetDeviceTypeAttr::get(firOpBuilder.getContext(),
-                                                    deviceTypeEnum);
-
-    // omp.groupprivate takes a flat symbol reference and returns
-    // the address of the per-contention group copy of the global variable.
-    return mlir::omp::GroupprivateOp::create(
-        firOpBuilder, currentLocation, global.resultType(), global.getSymbol(),
-        deviceTypeAttr);
-  };
 
   llvm::SetVector<const semantics::Symbol *> groupprivateSyms;
   converter.collectSymbolSet(eval, groupprivateSyms,
@@ -1310,6 +1362,10 @@ static void groupprivatizeVars(lower::AbstractConverter &converter,
     if (!groupprivateSymNames.insert(sym->name()).second)
       continue;
 
+    mlir::Value current = converter.getSymbolAddress(*sym);
+    if (current && !isGroupprivateBinding(current))
+      continue;
+
     if (const semantics::Symbol *common =
             semantics::FindCommonBlockContaining(sym->GetUltimate())) {
       // Handle common block members: create groupprivate op for the entire
@@ -1318,7 +1374,8 @@ static void groupprivatizeVars(lower::AbstractConverter &converter,
       if (commonSyms.contains(common)) {
         commonGroupprivateValue = converter.getSymbolAddress(*common);
       } else {
-        commonGroupprivateValue = genGroupprivateOp(*common);
+        commonGroupprivateValue =
+            genGroupprivateOpForSymbol(converter, currentLocation, *common);
         if (!commonGroupprivateValue)
           continue;
         converter.bindSymbol(*common, commonGroupprivateValue);
@@ -1328,16 +1385,16 @@ static void groupprivatizeVars(lower::AbstractConverter &converter,
           converter, currentLocation, sym->GetUltimate(),
           commonGroupprivateValue, common->size());
     } else {
-      symGroupprivateValue = genGroupprivateOp(*sym);
+      symGroupprivateValue =
+          genGroupprivateOpForSymbol(converter, currentLocation, *sym);
     }
 
     if (!symGroupprivateValue)
       continue;
 
     fir::ExtendedValue sexv = converter.getSymbolExtendedValue(*sym);
-    fir::ExtendedValue symGroupprivateExv =
-        getExtendedValue(sexv, symGroupprivateValue);
-    converter.bindSymbol(*sym, symGroupprivateExv);
+    converter.bindSymbol(*sym, getGroupprivateExtendedValue(
+                                   firOpBuilder, sexv, symGroupprivateValue));
   }
 }
 
@@ -8710,29 +8767,54 @@ void Fortran::lower::genOpenMPSymbolProperties(
     lower::genDeclareTargetIntGlobal(converter, var);
 }
 
+// Like threadprivate, look up the copy wherever the variable is instantiated,
+// so references outside teams/target regions also get their group's copy.
 void Fortran::lower::genGroupprivateOp(lower::AbstractConverter &converter,
                                        const lower::pft::Variable &var) {
+  fir::FirOpBuilder &firOpBuilder = converter.getFirOpBuilder();
+  mlir::Location currentLocation = converter.getCurrentLocation();
+
   const semantics::Symbol &sym = var.getSymbol();
-
-  // For common block members, the groupprivate op is generated for the entire
-  // common block in groupprivatizeVars, not for individual members here.
-  // The common block already has a global, so nothing to do here.
-  if (semantics::FindCommonBlockContaining(sym.GetUltimate()))
-    return;
-
-  // Handle non-global variables: local variables with the SAVE attribute can
-  // appear in a groupprivate directive. Promote them to fir.global so that
-  // omp.groupprivate can reference them by symbol name.
-  if (!var.isGlobal()) {
-    fir::FirOpBuilder &firOpBuilder = converter.getFirOpBuilder();
-    mlir::Location currentLocation = converter.getCurrentLocation();
-    auto module = converter.getModuleOp();
-    std::string globalName = converter.mangleName(sym);
-    if (!module.lookupSymbol<fir::GlobalOp>(globalName))
-      globalInitialization(converter, firOpBuilder, sym, var, currentLocation);
+  mlir::Value symGroupprivateValue;
+  if (const semantics::Symbol *common =
+          semantics::FindCommonBlockContaining(sym.GetUltimate())) {
+    // One lookup per common block; its members are rebound to it.
+    mlir::Value commonValue = converter.getSymbolAddress(*common);
+    if (mlir::isa<mlir::omp::GroupprivateOp>(commonValue.getDefiningOp()))
+      return;
+    mlir::Value commonGroupprivateValue =
+        genGroupprivateOpForSymbol(converter, currentLocation, *common);
+    if (!commonGroupprivateValue)
+      return;
+    converter.bindSymbol(*common, commonGroupprivateValue);
+    symGroupprivateValue =
+        genCommonBlockMember(converter, currentLocation, sym,
+                             commonGroupprivateValue, common->size());
+  } else {
+    if (!var.isGlobal()) {
+      // A main program variable (implicitly SAVE): omp.groupprivate needs a
+      // fir.global to refer to.
+      if (!converter.getModuleOp().lookupSymbol<fir::GlobalOp>(
+              converter.mangleName(sym)))
+        globalInitialization(converter, firOpBuilder, sym, var,
+                             currentLocation);
+    } else {
+      // Already looked up for an earlier use association.
+      mlir::Value symValue = converter.getSymbolAddress(sym);
+      mlir::Operation *op = symValue.getDefiningOp();
+      if (auto declOp = symValue.getDefiningOp<hlfir::DeclareOp>())
+        op = declOp.getMemref().getDefiningOp();
+      if (mlir::isa_and_nonnull<mlir::omp::GroupprivateOp>(op))
+        return;
+    }
+    symGroupprivateValue =
+        genGroupprivateOpForSymbol(converter, currentLocation, sym);
+    if (!symGroupprivateValue)
+      return;
   }
 
-  // The actual omp.groupprivate operations are created by groupprivatizeVars.
+  fir::ExtendedValue sexv = converter.getSymbolExtendedValue(sym);
+  converter.bindSymbol(sym, getExtendedValue(sexv, symGroupprivateValue));
 }
 
 void Fortran::lower::genThreadprivateOp(lower::AbstractConverter &converter,

@@ -104,6 +104,13 @@ public:
       rewriter.replaceOp(threadPrivateOp, {threadPrivateOp.getSymAddr()});
       return mlir::success();
     }
+    // Emitted wherever a groupprivate variable is instantiated.
+    if (auto groupprivateOp = mlir::dyn_cast<mlir::omp::GroupprivateOp>(op)) {
+      rewriter.replaceOpWithNewOp<fir::AddrOfOp>(
+          groupprivateOp, groupprivateOp.getType(),
+          groupprivateOp.getSymNameAttr());
+      return mlir::success();
+    }
 
     fir::FirOpBuilder builder(rewriter, op);
     mlir::Location loc = op->getLoc();
