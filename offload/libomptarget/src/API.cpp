@@ -28,6 +28,7 @@
 #include <climits>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <mutex>
 
 EXTERN void ompx_dump_mapping_tables() {
@@ -138,11 +139,19 @@ EXTERN int omp_get_initial_device(void) {
 EXTERN size_t omp_get_gprivate_limit(int DeviceNum, omp_access_t AccessGroup) {
   TIMESCOPE();
   OMPT_IF_BUILT(ReturnAddressSetterRAII RA(__builtin_return_address(0)));
-  if (isInitialDevice(DeviceNum))
-    return 0;
-
   if (AccessGroup != omp_access_cgroup)
     return 0;
+
+  if (isInitialDevice(DeviceNum)) {
+    // libomp also defines this routine and handles the host device.
+#ifdef RTLD_NEXT
+    using FnTy = size_t (*)(int, omp_access_t);
+    if (auto *Fn =
+            reinterpret_cast<FnTy>(dlsym(RTLD_NEXT, "omp_get_gprivate_limit")))
+      return Fn(DeviceNum, AccessGroup);
+#endif
+    return 0;
+  }
 
   auto DeviceOrErr = PM->getDevice(DeviceNum);
   if (!DeviceOrErr)

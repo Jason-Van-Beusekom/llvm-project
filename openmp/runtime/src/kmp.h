@@ -1092,6 +1092,7 @@ typedef enum omp_access_t {
 } omp_access_t;
 
 // declare the host API entry points for the Fortran interface to pick 'em up
+extern size_t omp_get_gprivate_limit(int device_num, omp_access_t access_group);
 extern void *omp_get_dyn_gprivate_ptr(size_t offset, omp_access_t access_group);
 extern void *omp_get_dyn_gprivate_nofb_ptr(size_t offset,
                                            omp_access_t access_group);
@@ -2861,6 +2862,9 @@ typedef struct kmp_hot_team_ptr {
 typedef struct kmp_teams_size {
   kmp_int32 nteams; // number of teams in a league
   kmp_int32 nth; // number of threads in each team of the league
+  // dyn_groupprivate clause, applied by each team's primary thread
+  size_t dyn_gp_size;
+  kmp_int32 dyn_gp_fallback;
 } kmp_teams_size_t;
 
 // This struct stores a thread that acts as a "root" for a contention
@@ -2886,6 +2890,14 @@ typedef struct kmp_cg_root {
   // td_cg_root of the task that entered a host target region, restored at its
   // end
   struct kmp_cg_root *cg_task_saved;
+  // dyn_groupprivate block of this CG
+  void *cg_dyn_gp_ptr;
+  size_t cg_dyn_gp_size;
+  omp_memspace_handle_t cg_dyn_gp_memspace;
+  // dyn_groupprivate clause of a host target region, also applied to the
+  // teams nested in it that have none, as on the device
+  size_t cg_teams_dyn_gp_size;
+  kmp_int32 cg_teams_dyn_gp_fallback;
 } kmp_cg_root_t;
 
 // Copy of a groupprivate variable, keyed by the original's address.
@@ -2895,11 +2907,21 @@ typedef struct kmp_cg_groupprivate {
   struct kmp_cg_groupprivate *next;
 } kmp_cg_groupprivate_t;
 
-extern kmp_cg_root_t *__kmp_push_cg_root(kmp_info_p *thr);
+// Values match llvm::omp::OMPDynGroupprivateFallbackType.
+typedef enum kmp_dyn_gp_fallback {
+  kmp_dyn_gp_fallback_abort = 0,
+  kmp_dyn_gp_fallback_null = 1,
+  kmp_dyn_gp_fallback_default_mem = 2
+} kmp_dyn_gp_fallback_t;
+
+extern kmp_cg_root_t *__kmp_push_cg_root(kmp_info_p *thr, size_t dyn_gp_size,
+                                         kmp_int32 dyn_gp_fallback);
 extern void __kmp_pop_cg_root(kmp_info_p *thr);
 extern void __kmp_free_cg_root(kmp_cg_root_t *cg);
 extern kmp_cg_root_t *__kmp_get_task_cg_root(kmp_info_p *thr);
 extern kmp_cg_root_t *__kmp_get_fork_cg_root(kmp_info_p *thr);
+// Returns 0 if unknown.
+extern size_t __kmp_get_physical_memory(void);
 
 // OpenMP thread data structures
 
@@ -2955,6 +2977,10 @@ typedef struct KMP_ALIGN_CACHE kmp_base_info {
       th_set_proc_bind; /* if != proc_bind_default, use request for next fork */
   kmp_teams_size_t
       th_teams_size; /* number of teams/threads in teams construct */
+  // dyn_groupprivate clause of the next teams or host target construct
+  size_t th_dyn_gp_size;
+  kmp_int32 th_dyn_gp_fallback;
+  bool th_dyn_gp_set; // the clause is present, maybe with size 0
 #if KMP_AFFINITY_SUPPORTED
   int th_current_place; /* place currently bound to */
   int th_new_place; /* place to bind to in par reg */
@@ -4470,6 +4496,8 @@ KMP_EXPORT void *__kmpc_groupprivate(ident_t *loc, kmp_int32 global_tid,
                                      void *data, size_t size);
 KMP_EXPORT void __kmpc_target_cgroup_begin(ident_t *loc, kmp_int32 global_tid);
 KMP_EXPORT void __kmpc_target_cgroup_end(ident_t *loc, kmp_int32 global_tid);
+KMP_EXPORT void __kmpc_push_dyn_groupprivate(ident_t *loc, kmp_int32 global_tid,
+                                             size_t size, kmp_int32 fallback);
 
 // The routines below are not exported.
 // Consider making them 'static' in corresponding source files.

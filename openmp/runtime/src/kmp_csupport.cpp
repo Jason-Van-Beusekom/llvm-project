@@ -536,6 +536,21 @@ void __kmpc_fork_teams(ident_t *loc, kmp_int32 argc, kmpc_micro microtask,
   if (this_thr->th.th_teams_size.nteams == 0) {
     __kmp_push_num_teams(loc, gtid, 0, 0);
   }
+  // th_teams_size is copied to the league's primary threads. Without a
+  // dyn_groupprivate clause, teams nested in a host target region use its
+  // clause.
+  if (this_thr->th.th_dyn_gp_set) {
+    this_thr->th.th_teams_size.dyn_gp_size = this_thr->th.th_dyn_gp_size;
+    this_thr->th.th_teams_size.dyn_gp_fallback =
+        this_thr->th.th_dyn_gp_fallback;
+  } else {
+    kmp_cg_root_t *cg = __kmp_get_task_cg_root(this_thr);
+    this_thr->th.th_teams_size.dyn_gp_size = cg->cg_teams_dyn_gp_size;
+    this_thr->th.th_teams_size.dyn_gp_fallback = cg->cg_teams_dyn_gp_fallback;
+  }
+  this_thr->th.th_dyn_gp_size = 0;
+  this_thr->th.th_dyn_gp_fallback = 0;
+  this_thr->th.th_dyn_gp_set = false;
   KMP_DEBUG_ASSERT(this_thr->th.th_set_nproc >= 1);
   KMP_DEBUG_ASSERT(this_thr->th.th_teams_size.nteams >= 1);
   KMP_DEBUG_ASSERT(this_thr->th.th_teams_size.nth >= 1);
@@ -4552,18 +4567,53 @@ void omp_free(void *ptr, omp_allocator_handle_t allocator) {
 }
 /* end of OpenMP 5.1 Memory Management routines */
 
+/* OpenMP 6.1 groupprivate memory routines */
+
+// dyn_groupprivate only instantiates blocks for the cgroup access group.
+static kmp_cg_root_t *__kmp_get_dyn_gprivate_cg(omp_access_t access_group) {
+  if (access_group != omp_access_cgroup)
+    return NULL;
+  return __kmp_get_task_cg_root(__kmp_entry_thread());
+}
+
 void *omp_get_dyn_gprivate_ptr(size_t offset, omp_access_t access_group) {
-  return NULL;
+  kmp_cg_root_t *cg = __kmp_get_dyn_gprivate_cg(access_group);
+  if (cg == NULL || cg->cg_dyn_gp_ptr == NULL)
+    return NULL;
+  return (char *)cg->cg_dyn_gp_ptr + offset;
 }
 
 void *omp_get_dyn_gprivate_nofb_ptr(size_t offset, omp_access_t access_group) {
-  return NULL;
+  // Host blocks never come from a fallback memory space.
+  return omp_get_dyn_gprivate_ptr(offset, access_group);
 }
 
-size_t omp_get_dyn_gprivate_size(omp_access_t access_group) { return 0; }
+size_t omp_get_dyn_gprivate_size(omp_access_t access_group) {
+  kmp_cg_root_t *cg = __kmp_get_dyn_gprivate_cg(access_group);
+  return cg ? cg->cg_dyn_gp_size : 0;
+}
 
 omp_memspace_handle_t omp_get_dyn_gprivate_memspace(omp_access_t access_group) {
-  return omp_null_mem_space;
+  kmp_cg_root_t *cg = __kmp_get_dyn_gprivate_cg(access_group);
+  return cg ? cg->cg_dyn_gp_memspace : omp_null_mem_space;
+}
+
+// libomptarget also defines this routine for non-host devices; each
+// definition forwards the other kind of device to the other library.
+size_t omp_get_gprivate_limit(int device_num, omp_access_t access_group)
+    KMP_WEAK_ATTRIBUTE_EXTERNAL;
+size_t omp_get_gprivate_limit(int device_num, omp_access_t access_group) {
+  if (access_group != omp_access_cgroup)
+    return 0;
+  if (device_num != omp_initial_device &&
+      device_num != omp_get_initial_device()) {
+    size_t (*fptr)(int, omp_access_t);
+    if ((*(void **)(&fptr) = KMP_DLSYM_NEXT("omp_get_gprivate_limit")))
+      return (*fptr)(device_num, access_group);
+    return 0;
+  }
+  size_t mem = __kmp_get_physical_memory();
+  return mem ? mem : SIZE_MAX;
 }
 
 int __kmpc_get_target_offload(void) {

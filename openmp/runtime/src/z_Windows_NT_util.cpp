@@ -645,6 +645,14 @@ void __kmp_affinity_determine_capable(const char *env_var) {
                 __kmp_affin_mask_size));
 }
 
+size_t __kmp_get_physical_memory(void) {
+  MEMORYSTATUSEX status;
+  status.dwLength = sizeof(status);
+  if (GlobalMemoryStatusEx(&status))
+    return (size_t)status.ullTotalPhys;
+  return 0;
+}
+
 double __kmp_read_cpu_time(void) {
   FILETIME CreationTime, ExitTime, KernelTime, UserTime;
   int status;

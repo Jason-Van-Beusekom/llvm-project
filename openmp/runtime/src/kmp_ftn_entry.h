@@ -652,18 +652,14 @@ FTN_GET_DYN_GPRIVATE_MEMSPACE(omp_access_t *access_group) {
 #endif
 }
 
-size_t FTN_STDCALL FTN_GET_GPRIVATE_LIMIT(int *device_num,
+// Optional VALUE arguments are passed by reference, the others by value.
+size_t FTN_STDCALL FTN_GET_GPRIVATE_LIMIT(int device_num,
                                           omp_access_t *access_group) {
 #if KMP_OS_DARWIN || KMP_OS_WASI || defined(KMP_STUB)
   return 0;
 #else
-  size_t (*fptr)(int, omp_access_t);
-  if ((*(void **)(&fptr) = KMP_DLSYM_NEXT("omp_get_gprivate_limit"))) {
-    int dev = device_num ? *device_num : 0;
-    omp_access_t ag = access_group ? *access_group : omp_access_cgroup;
-    return (*fptr)(dev, ag);
-  }
-  return 0;
+  omp_access_t ag = access_group ? *access_group : omp_access_cgroup;
+  return omp_get_gprivate_limit(device_num, ag);
 #endif
 }
 #endif // KMP_FTN_ENTRIES != KMP_FTN_PLAIN

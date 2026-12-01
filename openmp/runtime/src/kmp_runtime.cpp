@@ -986,13 +986,26 @@ static void __kmp_join_cg_root(kmp_info_t *this_thr, kmp_info_t *master) {
 }
 
 // Make thr the root of a new CG nested in its current one, inheriting the
-// current thread limit.
-kmp_cg_root_t *__kmp_push_cg_root(kmp_info_t *thr) {
+// current thread limit. On the host the groupprivate memory space is system
+// memory: the dyn_groupprivate fallback only matters if malloc fails, and
+// default_mem would use the same memory, so it behaves like null.
+kmp_cg_root_t *__kmp_push_cg_root(kmp_info_t *thr, size_t dyn_gp_size,
+                                  kmp_int32 dyn_gp_fallback) {
   kmp_cg_root_t *tmp = (kmp_cg_root_t *)__kmp_allocate(sizeof(kmp_cg_root_t));
   tmp->cg_root = thr;
   tmp->cg_thread_limit = thr->th.th_current_task->td_icvs.thread_limit;
   tmp->cg_nthreads = 1;
   tmp->up = thr->th.th_cg_roots;
+  tmp->cg_dyn_gp_memspace = omp_null_mem_space;
+  if (dyn_gp_size) {
+    tmp->cg_dyn_gp_ptr = KMP_INTERNAL_MALLOC(dyn_gp_size);
+    if (tmp->cg_dyn_gp_ptr) {
+      tmp->cg_dyn_gp_size = dyn_gp_size;
+      tmp->cg_dyn_gp_memspace = omp_cgroup_mem_space;
+    } else if (dyn_gp_fallback == kmp_dyn_gp_fallback_abort) {
+      KMP_FATAL(OutOfHeapMemory);
+    }
+  }
   thr->th.th_cg_roots = tmp;
   KA_TRACE(100, ("__kmp_push_cg_root: Thread %p created node %p, up %p\n", thr,
                  tmp, tmp->up));
@@ -7793,7 +7806,8 @@ void __kmp_teams_master(int gtid) {
                 __kmp_tid_from_gtid(gtid), thr->th.th_teams_microtask));
 
   // This thread is a new CG root.
-  __kmp_push_cg_root(thr);
+  __kmp_push_cg_root(thr, thr->th.th_teams_size.dyn_gp_size,
+                     thr->th.th_teams_size.dyn_gp_fallback);
 
 // Launch league of teams now, but not let workers execute
 // (they hang on fork barrier until next parallel)

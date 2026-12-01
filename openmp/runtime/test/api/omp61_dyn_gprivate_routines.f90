@@ -8,8 +8,8 @@
 !
 ! This exercises the interfaces, including the optional offset and access_group
 ! arguments, and checks the values reported by the host runtime. When no dynamic
-! groupprivate block exists and no offload runtime is loaded, the routines report
-! a null pointer, a size of zero, a null memory space and a zero limit.
+! groupprivate block exists, the routines report a null pointer, a size of zero
+! and a null memory space; the host device has a non-zero limit.
 
 program omp61_dyn_gprivate_routines
   use omp_lib
@@ -53,11 +53,11 @@ program omp61_dyn_gprivate_routines
   ms = omp_get_dyn_gprivate_memspace(omp_access_cgroup)
   if (ms /= omp_null_mem_space) ok = .false.
 
-  ! omp_get_gprivate_limit: the host reports no groupprivate limit.
-  sz = omp_get_gprivate_limit(0_c_int)
-  if (sz /= 0_c_size_t) ok = .false.
-  sz = omp_get_gprivate_limit(0_c_int, omp_access_cgroup)
-  if (sz /= 0_c_size_t) ok = .false.
+  sz = omp_get_gprivate_limit(int(omp_initial_device, c_int))
+  if (sz == 0_c_size_t) ok = .false.
+  sz = omp_get_gprivate_limit(int(omp_get_initial_device(), c_int), &
+                              omp_access_cgroup)
+  if (sz == 0_c_size_t) ok = .false.
 
   if (ok) then
     print *, "PASS"

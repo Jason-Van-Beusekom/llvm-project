@@ -812,6 +812,8 @@ void __kmp_free_cg_root(kmp_cg_root_t *cg) {
     __kmp_free(gp);
     gp = next;
   }
+  if (cg->cg_dyn_gp_ptr)
+    KMP_INTERNAL_FREE(cg->cg_dyn_gp_ptr);
   __kmp_free(cg);
 }
 
@@ -967,7 +969,13 @@ before the group is freed.
 void __kmpc_target_cgroup_begin(ident_t *loc, kmp_int32 global_tid) {
   kmp_info_t *thr = __kmp_threads[global_tid];
   kmp_taskdata_t *task = thr->th.th_current_task;
-  kmp_cg_root_t *cg = __kmp_push_cg_root(thr);
+  kmp_cg_root_t *cg = __kmp_push_cg_root(thr, thr->th.th_dyn_gp_size,
+                                         thr->th.th_dyn_gp_fallback);
+  cg->cg_teams_dyn_gp_size = thr->th.th_dyn_gp_size;
+  cg->cg_teams_dyn_gp_fallback = thr->th.th_dyn_gp_fallback;
+  thr->th.th_dyn_gp_size = 0;
+  thr->th.th_dyn_gp_fallback = 0;
+  thr->th.th_dyn_gp_set = false;
   cg->cg_task_saved = task->td_cg_root;
   task->td_cg_root = cg;
 #if OMPT_SUPPORT
@@ -995,4 +1003,28 @@ void __kmpc_target_cgroup_end(ident_t *loc, kmp_int32 global_tid) {
   __kmpc_end_taskgroup(loc, global_tid);
   task->td_cg_root = cg->cg_task_saved;
   __kmp_pop_cg_root(thr);
+}
+
+/*!
+@ingroup THREADPRIVATE
+@param loc source location information
+@param global_tid global thread number
+@param size size in bytes of the dynamic groupprivate block
+@param fallback fallback behavior (kmp_dyn_gp_fallback_t)
+
+Record the dyn_groupprivate clause for the next __kmpc_fork_teams or
+__kmpc_target_cgroup_begin, like __kmpc_push_num_teams. Teams nested in a host
+target region without the clause use the target's.
+*/
+void __kmpc_push_dyn_groupprivate(ident_t *loc, kmp_int32 global_tid,
+                                  size_t size, kmp_int32 fallback) {
+  KA_TRACE(20,
+           ("__kmpc_push_dyn_groupprivate: enter T#%d size=%" KMP_SIZE_T_SPEC
+            " fallback=%d\n",
+            global_tid, size, fallback));
+  __kmp_assert_valid_gtid(global_tid);
+  kmp_info_t *thr = __kmp_threads[global_tid];
+  thr->th.th_dyn_gp_size = size;
+  thr->th.th_dyn_gp_fallback = fallback;
+  thr->th.th_dyn_gp_set = true;
 }

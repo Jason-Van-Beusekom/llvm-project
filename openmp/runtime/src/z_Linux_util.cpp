@@ -1833,6 +1833,16 @@ int __kmp_gtid_get_specific() {
   return gtid;
 }
 
+size_t __kmp_get_physical_memory(void) {
+#if defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+  long pages = sysconf(_SC_PHYS_PAGES);
+  long page_size = sysconf(_SC_PAGESIZE);
+  if (pages > 0 && page_size > 0)
+    return (size_t)pages * (size_t)page_size;
+#endif
+  return 0;
+}
+
 double __kmp_read_cpu_time(void) {
   /*clock_t   t;*/
   struct tms buffer;
