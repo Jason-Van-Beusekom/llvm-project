@@ -2865,7 +2865,6 @@ static void genTeamsClauses(lower::AbstractConverter &converter,
   }
 
   cp.processReduction(loc, clauseOps, reductionObjects);
-  cp.processDynGroupprivate(stmtCtx, clauseOps);
   // TODO Support delayed privatization.
 }
 

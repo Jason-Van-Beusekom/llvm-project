@@ -32,6 +32,15 @@ module attributes {omp.is_target_device = false} {
     llvm.return
   }
 
+  // The dyn_groupprivate request is pushed right before the region's
+  // contention group is entered.
+  llvm.func @omp_target_dyn_groupprivate(%size : i32) {
+    omp.target kernel_type(generic) dyn_groupprivate(fallback(null), %size : i32) {
+      omp.terminator
+    }
+    llvm.return
+  }
+
   // The lookup happens inside the region's contention group.
   llvm.mlir.global internal @gp() : i32
   llvm.func @omp_target_groupprivate() {
@@ -57,6 +66,16 @@ module attributes {omp.is_target_device = false} {
 // CHECK: call void @__kmpc_target_cgroup_begin(ptr @{{.*}}, i32 %{{.*}})
 // CHECK-NEXT: call void @__omp_offloading_[[DEV]]_[[FIL]]_omp_target_no_map_l[[LINE2:.*]](ptr null)
 // CHECK-NEXT: call void @__kmpc_target_cgroup_end(ptr @{{.*}}, i32 %{{.*}})
+// CHECK-NEXT: ret void
+
+// CHECK: define void @omp_target_dyn_groupprivate(i32 %[[SIZE:.*]])
+// CHECK-NOT: call i32 @__tgt_target_kernel({{.*}})
+// CHECK: %[[TID:.*]] = call i32 @__kmpc_global_thread_num(ptr @{{.*}})
+// CHECK-NEXT: %[[SZ:.*]] = zext i32 %[[SIZE]] to i64
+// CHECK-NEXT: call void @__kmpc_push_dyn_groupprivate(ptr @{{.*}}, i32 %[[TID]], i64 %[[SZ]], i32 1)
+// CHECK-NEXT: call void @__kmpc_target_cgroup_begin(ptr @{{.*}}, i32 %[[TID]])
+// CHECK-NEXT: call void @__omp_offloading_[[DEV]]_[[FIL]]_omp_target_dyn_groupprivate_l{{.*}}(ptr null)
+// CHECK-NEXT: call void @__kmpc_target_cgroup_end(ptr @{{.*}}, i32 %[[TID]])
 // CHECK-NEXT: ret void
 
 // CHECK: define void @omp_target_groupprivate()

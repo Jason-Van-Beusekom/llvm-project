@@ -3493,12 +3493,28 @@ public:
   ///        contention group created by each team.
   /// \param IfExpr is the integer argument value of the if condition on the
   ///        teams clause.
-  LLVM_ABI InsertPointOrErrorTy createTeams(const LocationDescription &Loc,
-                                            BodyGenCallbackTy BodyGenCB,
-                                            Value *NumTeamsLower = nullptr,
-                                            Value *NumTeamsUpper = nullptr,
-                                            Value *ThreadLimit = nullptr,
-                                            Value *IfExpr = nullptr);
+  /// \param DynGroupprivateSize is the size argument of the dyn_groupprivate
+  ///        clause, or nullptr if the clause is absent.
+  /// \param DynGroupprivateFallback is the fallback mode of the
+  ///        dyn_groupprivate clause.
+  LLVM_ABI InsertPointOrErrorTy
+  createTeams(const LocationDescription &Loc, BodyGenCallbackTy BodyGenCB,
+              Value *NumTeamsLower = nullptr, Value *NumTeamsUpper = nullptr,
+              Value *ThreadLimit = nullptr, Value *IfExpr = nullptr,
+              Value *DynGroupprivateSize = nullptr,
+              omp::OMPDynGroupprivateFallbackType DynGroupprivateFallback =
+                  omp::OMPDynGroupprivateFallbackType::DefaultMem);
+
+  /// Emit __kmpc_push_dyn_groupprivate for the next teams construct or host
+  /// target region.
+  ///
+  /// \param Ident The ident_t of the construct.
+  /// \param ThreadId The global thread id of the encountering thread.
+  /// \param Size The size argument of the clause (any integer type).
+  /// \param Fallback The fallback mode of the clause.
+  LLVM_ABI void
+  emitPushDynGroupprivate(Value *Ident, Value *ThreadId, Value *Size,
+                          omp::OMPDynGroupprivateFallbackType Fallback);
 
   /// Generator for `#omp distribute`
   ///

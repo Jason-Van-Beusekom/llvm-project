@@ -4429,3 +4429,35 @@ llvm.func @omp_groupprivate_routine_host() -> f64 {
 // CHECK: load double, ptr %[[GP]], align 8
 
 // -----
+
+// dyn_groupprivate is pushed right before __kmpc_fork_teams.
+llvm.func @omp_teams_dyn_groupprivate(%size : i32) {
+  omp.teams dyn_groupprivate(%size : i32) {
+    omp.terminator
+  }
+  omp.teams dyn_groupprivate(cgroup, fallback(null), %size : i32) {
+    omp.terminator
+  }
+  %c4 = llvm.mlir.constant(4 : i32) : i32
+  omp.teams num_teams(to %c4 : i32) dyn_groupprivate(fallback(abort), %size : i32) {
+    omp.terminator
+  }
+  llvm.return
+}
+
+// CHECK: define void @omp_teams_dyn_groupprivate(i32 %[[SIZE:.*]])
+// CHECK: %[[TID:.*]] = call i32 @__kmpc_global_thread_num(ptr @{{.*}})
+// CHECK-NEXT: %[[SZ:.*]] = zext i32 %[[SIZE]] to i64
+// CHECK-NEXT: call void @__kmpc_push_dyn_groupprivate(ptr @{{.*}}, i32 %[[TID]], i64 %[[SZ]], i32 2)
+// CHECK: call void {{.*}} @__kmpc_fork_teams(
+// CHECK: %[[TID2:.*]] = call i32 @__kmpc_global_thread_num(ptr @{{.*}})
+// CHECK-NEXT: %[[SZ2:.*]] = zext i32 %[[SIZE]] to i64
+// CHECK-NEXT: call void @__kmpc_push_dyn_groupprivate(ptr @{{.*}}, i32 %[[TID2]], i64 %[[SZ2]], i32 1)
+// CHECK: call void {{.*}} @__kmpc_fork_teams(
+// CHECK: call void @__kmpc_push_num_teams_51(ptr @{{.*}}, i32 %{{.*}}, i32 4, i32 4, i32 0)
+// CHECK: %[[TID3:.*]] = call i32 @__kmpc_global_thread_num(ptr @{{.*}})
+// CHECK-NEXT: %[[SZ3:.*]] = zext i32 %[[SIZE]] to i64
+// CHECK-NEXT: call void @__kmpc_push_dyn_groupprivate(ptr @{{.*}}, i32 %[[TID3]], i64 %[[SZ3]], i32 0)
+// CHECK: call void {{.*}} @__kmpc_fork_teams(
+
+// -----

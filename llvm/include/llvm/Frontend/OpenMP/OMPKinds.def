@@ -417,6 +417,8 @@ __OMP_RTL(__kmpc_groupprivate, false, VoidPtr, IdentPtr, Int32, VoidPtr,
           SizeTy)
 __OMP_RTL(__kmpc_target_cgroup_begin, false, Void, IdentPtr, Int32)
 __OMP_RTL(__kmpc_target_cgroup_end, false, Void, IdentPtr, Int32)
+__OMP_RTL(__kmpc_push_dyn_groupprivate, false, Void, IdentPtr, Int32, SizeTy,
+          Int32)
 
 __OMP_RTL(__kmpc_doacross_init, false, Void, IdentPtr, Int32, Int32,
           /* kmp_dim */ VoidPtr)
@@ -1022,6 +1024,8 @@ __OMP_RTL_ATTRS(__kmpc_target_cgroup_begin, BarrierAttrs, AttributeSet(),
                 ParamAttrs(ReadOnlyPtrAttrs, SExt))
 __OMP_RTL_ATTRS(__kmpc_target_cgroup_end, BarrierAttrs, AttributeSet(),
                 ParamAttrs(ReadOnlyPtrAttrs, SExt))
+__OMP_RTL_ATTRS(__kmpc_push_dyn_groupprivate, InaccessibleArgOnlyAttrs,
+                AttributeSet(), ParamAttrs(ReadOnlyPtrAttrs, SExt, SizeTyExt, SExt))
 
 __OMP_RTL_ATTRS(__kmpc_doacross_init, BarrierAttrs, AttributeSet(),
                 ParamAttrs(ReadOnlyPtrAttrs, SExt, SExt))

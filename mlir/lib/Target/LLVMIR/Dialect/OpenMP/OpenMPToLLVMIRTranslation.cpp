@@ -657,11 +657,6 @@ static LogicalResult checkImplementationStatus(Operation &op) {
       result = todo("map/motion clause with iterator modifier");
   };
 
-  auto checkDynGroupprivate = [&todo](auto op, LogicalResult &result) {
-    if (op.getDynGroupprivateSize())
-      result = todo("dyn_groupprivate");
-  };
-
   // `declare_mapper.info` supports a single-dimension iterator whose region
   // (which may itself span several blocks) yields one member-free omp.map.info
   // for a locator described by var_ptr + bounds. Descriptor-indirect
@@ -712,7 +707,6 @@ static LogicalResult checkImplementationStatus(Operation &op) {
         checkPrivate(op, result);
         checkNumTeams(op, result);
         checkThreadLimit(op, result);
-        checkDynGroupprivate(op, result);
       })
       .Case([&](omp::TaskOp op) {
         checkAllocate(op, result);
@@ -2869,6 +2863,22 @@ getDistributeCapturingTeamsReduction(omp::TeamsOp teamsOp) {
   return distOp;
 }
 
+static llvm::omp::OMPDynGroupprivateFallbackType
+getDynGroupprivateFallbackType(omp::FallbackModifierAttr fallbackAttr) {
+  omp::FallbackModifier fb = fallbackAttr ? fallbackAttr.getValue()
+                                          : omp::FallbackModifier::default_mem;
+  switch (fb) {
+  case omp::FallbackModifier::abort:
+    return llvm::omp::OMPDynGroupprivateFallbackType::Abort;
+  case omp::FallbackModifier::null:
+    return llvm::omp::OMPDynGroupprivateFallbackType::Null;
+  case omp::FallbackModifier::default_mem:
+    return llvm::omp::OMPDynGroupprivateFallbackType::DefaultMem;
+  }
+
+  llvm_unreachable("unexpected dyn_groupprivate fallback type");
+}
+
 // Convert an OpenMP Teams construct to LLVM IR using OpenMPIRBuilder
 static LogicalResult
 convertOmpTeams(omp::TeamsOp op, llvm::IRBuilderBase &builder,
@@ -2917,11 +2927,18 @@ convertOmpTeams(omp::TeamsOp op, llvm::IRBuilderBase &builder,
   if (Value ifVar = op.getIfExpr())
     ifExpr = moduleTranslation.lookupValue(ifVar);
 
+  // The access-group modifier can only be cgroup.
+  llvm::Value *dynGroupprivateSize = nullptr;
+  if (Value sizeVar = op.getDynGroupprivateSize())
+    dynGroupprivateSize = moduleTranslation.lookupValue(sizeVar);
+
   llvm::OpenMPIRBuilder::LocationDescription ompLoc(builder);
   llvm::OpenMPIRBuilder::InsertPointOrErrorTy afterIP =
       getOpenMPBuilder(moduleTranslation)
           ->createTeams(ompLoc, bodyCB, numTeamsLower, numTeamsUpper,
-                        threadLimit, ifExpr);
+                        threadLimit, ifExpr, dynGroupprivateSize,
+                        getDynGroupprivateFallbackType(
+                            op.getDynGroupprivateFallbackAttr()));
 
   if (failed(handleError(afterIP, *op)))
     return failure();
@@ -10139,22 +10156,6 @@ initTargetRuntimeAttrs(llvm::IRBuilderBase &builder,
     attrs.DeviceID =
         builder.CreateSExtOrTrunc(attrs.DeviceID, builder.getInt64Ty());
   }
-}
-
-static llvm::omp::OMPDynGroupprivateFallbackType
-getDynGroupprivateFallbackType(omp::FallbackModifierAttr fallbackAttr) {
-  omp::FallbackModifier fb = fallbackAttr ? fallbackAttr.getValue()
-                                          : omp::FallbackModifier::default_mem;
-  switch (fb) {
-  case omp::FallbackModifier::abort:
-    return llvm::omp::OMPDynGroupprivateFallbackType::Abort;
-  case omp::FallbackModifier::null:
-    return llvm::omp::OMPDynGroupprivateFallbackType::Null;
-  case omp::FallbackModifier::default_mem:
-    return llvm::omp::OMPDynGroupprivateFallbackType::DefaultMem;
-  }
-
-  llvm_unreachable("unexpected dyn_groupprivate fallback type");
 }
 
 static LogicalResult

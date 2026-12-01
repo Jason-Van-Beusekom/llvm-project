@@ -10288,6 +10288,11 @@ static Error emitTargetCall(
         Builder.getCurrentDebugLocation(), SrcLocStrSize);
     Value *Ident = OMPBuilder.getOrCreateIdent(SrcLocStr, SrcLocStrSize);
     Value *ThreadId = OMPBuilder.getOrCreateThreadID(Ident);
+    // An absent dyn_groupprivate clause is passed as constant 0.
+    auto *DynCGroupMemConst = dyn_cast_or_null<ConstantInt>(DynCGroupMem);
+    if (DynCGroupMem && !(DynCGroupMemConst && DynCGroupMemConst->isZero()))
+      OMPBuilder.emitPushDynGroupprivate(Ident, ThreadId, DynCGroupMem,
+                                         DynCGroupMemFallback);
     OMPBuilder.createRuntimeFunctionCall(
         OMPBuilder.getOrCreateRuntimeFunctionPtr(
             OMPRTL___kmpc_target_cgroup_begin),
@@ -12307,11 +12312,22 @@ OpenMPIRBuilder::InsertPointTy OpenMPIRBuilder::createAtomicCompare(
   return Builder.saveIP();
 }
 
-OpenMPIRBuilder::InsertPointOrErrorTy
-OpenMPIRBuilder::createTeams(const LocationDescription &Loc,
-                             BodyGenCallbackTy BodyGenCB, Value *NumTeamsLower,
-                             Value *NumTeamsUpper, Value *ThreadLimit,
-                             Value *IfExpr) {
+void OpenMPIRBuilder::emitPushDynGroupprivate(
+    Value *Ident, Value *ThreadId, Value *Size,
+    omp::OMPDynGroupprivateFallbackType Fallback) {
+  Type *SizeTy = M.getDataLayout().getIntPtrType(M.getContext());
+  Value *SizeCast = Builder.CreateIntCast(Size, SizeTy, /*isSigned=*/false);
+  createRuntimeFunctionCall(
+      getOrCreateRuntimeFunctionPtr(OMPRTL___kmpc_push_dyn_groupprivate),
+      {Ident, ThreadId, SizeCast,
+       Builder.getInt32(static_cast<uint32_t>(Fallback))});
+}
+
+OpenMPIRBuilder::InsertPointOrErrorTy OpenMPIRBuilder::createTeams(
+    const LocationDescription &Loc, BodyGenCallbackTy BodyGenCB,
+    Value *NumTeamsLower, Value *NumTeamsUpper, Value *ThreadLimit,
+    Value *IfExpr, Value *DynGroupprivateSize,
+    omp::OMPDynGroupprivateFallbackType DynGroupprivateFallback) {
   if (!updateToLocation(Loc))
     return InsertPointTy();
 
@@ -12398,6 +12414,10 @@ OpenMPIRBuilder::createTeams(const LocationDescription &Loc,
         {Ident, ThreadNum, NumTeamsLowerInt32, NumTeamsUpperInt32,
          ThreadLimitInt32});
   }
+  // On the device the dyn_groupprivate block comes with the kernel launch.
+  if (!Config.isTargetDevice() && DynGroupprivateSize)
+    emitPushDynGroupprivate(Ident, getOrCreateThreadID(Ident),
+                            DynGroupprivateSize, DynGroupprivateFallback);
   // Generate the body of teams.
   InsertPointTy AllocaIP(AllocaBB->begin());
   InsertPointTy CodeGenIP(BodyBB->begin());

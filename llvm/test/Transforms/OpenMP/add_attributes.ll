@@ -625,6 +625,8 @@ declare void @__kmpc_target_cgroup_begin(ptr, i32)
 
 declare void @__kmpc_target_cgroup_end(ptr, i32)
 
+declare void @__kmpc_push_dyn_groupprivate(ptr, i32, i64, i32)
+
 declare void @__kmpc_doacross_init(ptr, i32, i32, ptr)
 
 declare void @__kmpc_doacross_wait(ptr, i32, ptr)
@@ -1232,6 +1234,9 @@ declare i32 @__tgt_target_kernel_nowait(ptr, i64, i32, i32, ptr, ptr, i32, ptr, 
 
 ; CHECK: ; Function Attrs: convergent nounwind
 ; CHECK-NEXT: declare void @__kmpc_target_cgroup_end(ptr, i32)
+
+; CHECK: ; Function Attrs: nounwind
+; CHECK-NEXT: declare void @__kmpc_push_dyn_groupprivate(ptr, i32, i64, i32)
 
 ; CHECK: ; Function Attrs: convergent nounwind
 ; CHECK-NEXT: declare void @__kmpc_doacross_init(ptr, i32, i32, ptr)
@@ -1889,6 +1894,9 @@ declare i32 @__tgt_target_kernel_nowait(ptr, i64, i32, i32, ptr, ptr, i32, ptr, 
 
 ; OPTIMISTIC: ; Function Attrs: convergent nounwind
 ; OPTIMISTIC-NEXT: declare void @__kmpc_target_cgroup_end(ptr nofree readonly captures(none), i32)
+
+; OPTIMISTIC: ; Function Attrs: nofree nosync nounwind willreturn memory(argmem: readwrite, inaccessiblemem: readwrite)
+; OPTIMISTIC-NEXT: declare void @__kmpc_push_dyn_groupprivate(ptr nofree readonly captures(none), i32, i64, i32)
 
 ; OPTIMISTIC: ; Function Attrs: convergent nounwind
 ; OPTIMISTIC-NEXT: declare void @__kmpc_doacross_init(ptr nofree readonly captures(none), i32, i32, ptr)
@@ -2565,6 +2573,9 @@ declare i32 @__tgt_target_kernel_nowait(ptr, i64, i32, i32, ptr, ptr, i32, ptr, 
 
 ; EXT: ; Function Attrs: convergent nounwind
 ; EXT-NEXT: declare void @__kmpc_target_cgroup_end(ptr, i32 signext)
+
+; EXT: ; Function Attrs: nounwind
+; EXT-NEXT: declare void @__kmpc_push_dyn_groupprivate(ptr, i32 signext, i64, i32 signext)
 
 ; EXT: ; Function Attrs: convergent nounwind
 ; EXT-NEXT: declare void @__kmpc_doacross_init(ptr, i32 signext, i32 signext, ptr)

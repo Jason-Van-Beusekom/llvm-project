@@ -184,3 +184,34 @@ subroutine f16(n)
   x = 1
   !$omp end teams
 end subroutine
+
+! test 17: combined construct: applies to the target only, so the size is not
+! evaluated inside the target region; the teams get the target's block.
+! CHECK-LABEL: func.func @_QPf17
+! CHECK: omp.target {{.*}}dyn_groupprivate({{.*}} : i32)
+! CHECK-NOT: dyn_groupprivate
+! CHECK: omp.teams
+! CHECK-NOT: dyn_groupprivate
+! CHECK: return
+subroutine f17(n)
+  implicit none
+  integer :: n
+  integer :: x
+  !$omp target teams dyn_groupprivate(n)
+  x = 1
+  !$omp end target teams
+end subroutine
+
+! test 18: the size is evaluated once per construct.
+! CHECK-LABEL: func.func @_QPf18
+! CHECK: %[[SZ:.*]] = fir.call @_QPsz()
+! CHECK-NOT: fir.call @_QPsz()
+! CHECK: omp.teams dyn_groupprivate(%[[SZ]] : i32)
+subroutine f18()
+  implicit none
+  integer, external :: sz
+  integer :: x
+  !$omp teams dyn_groupprivate(sz())
+  x = 1
+  !$omp end teams
+end subroutine
