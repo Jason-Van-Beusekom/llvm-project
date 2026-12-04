@@ -2880,6 +2880,9 @@ typedef struct kmp_cg_root {
   struct kmp_cg_root *up; // pointer to higher level CG root in list
 } kmp_cg_root_t;
 
+extern kmp_cg_root_t *__kmp_push_cg_root(kmp_info_p *thr);
+extern void __kmp_pop_cg_root(kmp_info_p *thr);
+
 // OpenMP thread data structures
 
 typedef struct KMP_ALIGN_CACHE kmp_base_info {

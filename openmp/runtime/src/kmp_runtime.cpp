@@ -956,6 +956,65 @@ static int __kmp_reserve_threads(kmp_root_t *root, kmp_team_t *parent_team,
   return new_nthreads;
 }
 
+// Move worker this_thr into the contention group of its primary thread.
+static void __kmp_join_cg_root(kmp_info_t *this_thr, kmp_info_t *master) {
+  if (this_thr == master || // Primary thread's CG root is initialized elsewhere
+      this_thr->th.th_cg_roots == master->th.th_cg_roots) // already a member
+    return;
+  KMP_DEBUG_ASSERT(master->th.th_cg_roots);
+  kmp_cg_root_t *tmp = this_thr->th.th_cg_roots;
+  if (tmp) {
+    // worker changes CG, need to check if old CG should be freed
+    int i = tmp->cg_nthreads--;
+    KA_TRACE(100, ("__kmp_join_cg_root: Thread %p decrement cg_nthreads"
+                   " on node %p of thread %p to %d\n",
+                   this_thr, tmp, tmp->cg_root, tmp->cg_nthreads));
+    if (i == 1) {
+      __kmp_free(tmp); // last thread left CG --> free it
+    }
+  }
+  this_thr->th.th_cg_roots = master->th.th_cg_roots;
+  // Increment new thread's CG root's counter to add the new thread
+  this_thr->th.th_cg_roots->cg_nthreads++;
+  KA_TRACE(100, ("__kmp_join_cg_root: Thread %p increment cg_nthreads on"
+                 " node %p of thread %p to %d\n",
+                 this_thr, this_thr->th.th_cg_roots,
+                 this_thr->th.th_cg_roots->cg_root,
+                 this_thr->th.th_cg_roots->cg_nthreads));
+  this_thr->th.th_current_task->td_icvs.thread_limit =
+      this_thr->th.th_cg_roots->cg_thread_limit;
+}
+
+// Make thr the root of a new CG nested in its current one, inheriting the
+// current thread limit.
+kmp_cg_root_t *__kmp_push_cg_root(kmp_info_t *thr) {
+  kmp_cg_root_t *tmp = (kmp_cg_root_t *)__kmp_allocate(sizeof(kmp_cg_root_t));
+  tmp->cg_root = thr;
+  tmp->cg_thread_limit = thr->th.th_current_task->td_icvs.thread_limit;
+  tmp->cg_nthreads = 1;
+  tmp->up = thr->th.th_cg_roots;
+  thr->th.th_cg_roots = tmp;
+  KA_TRACE(100, ("__kmp_push_cg_root: Thread %p created node %p, up %p\n", thr,
+                 tmp, tmp->up));
+  return tmp;
+}
+
+// Leave the CG thr roots, freeing it if thr is its last thread, and restore
+// the thread limit of the enclosing CG.
+void __kmp_pop_cg_root(kmp_info_t *thr) {
+  kmp_cg_root_t *tmp = thr->th.th_cg_roots;
+  KMP_DEBUG_ASSERT(tmp && tmp->cg_nthreads);
+  thr->th.th_cg_roots = tmp->up;
+  KA_TRACE(100, ("__kmp_pop_cg_root: Thread %p popping node %p and moving up"
+                 " to node %p. cg_nthreads was %d\n",
+                 thr, tmp, tmp->up, tmp->cg_nthreads));
+  if (tmp->cg_nthreads-- == 1)
+    __kmp_free(tmp);
+  if (thr->th.th_cg_roots)
+    thr->th.th_current_task->td_icvs.thread_limit =
+        thr->th.th_cg_roots->cg_thread_limit;
+}
+
 /* Allocate threads from the thread pool and assign them to the new team. We are
    assured that there are enough threads available, because we checked on that
    earlier within critical section forkjoin */
@@ -4324,32 +4383,7 @@ static void __kmp_initialize_info(kmp_info_t *this_thr, kmp_team_t *team,
     this_thr->th.th_pri_head = NULL;
   }
 
-  if (this_thr != master && // Primary thread's CG root is initialized elsewhere
-      this_thr->th.th_cg_roots != master->th.th_cg_roots) { // CG root not set
-    // Make new thread's CG root same as primary thread's
-    KMP_DEBUG_ASSERT(master->th.th_cg_roots);
-    kmp_cg_root_t *tmp = this_thr->th.th_cg_roots;
-    if (tmp) {
-      // worker changes CG, need to check if old CG should be freed
-      int i = tmp->cg_nthreads--;
-      KA_TRACE(100, ("__kmp_initialize_info: Thread %p decrement cg_nthreads"
-                     " on node %p of thread %p to %d\n",
-                     this_thr, tmp, tmp->cg_root, tmp->cg_nthreads));
-      if (i == 1) {
-        __kmp_free(tmp); // last thread left CG --> free it
-      }
-    }
-    this_thr->th.th_cg_roots = master->th.th_cg_roots;
-    // Increment new thread's CG root's counter to add the new thread
-    this_thr->th.th_cg_roots->cg_nthreads++;
-    KA_TRACE(100, ("__kmp_initialize_info: Thread %p increment cg_nthreads on"
-                   " node %p of thread %p to %d\n",
-                   this_thr, this_thr->th.th_cg_roots,
-                   this_thr->th.th_cg_roots->cg_root,
-                   this_thr->th.th_cg_roots->cg_nthreads));
-    this_thr->th.th_current_task->td_icvs.thread_limit =
-        this_thr->th.th_cg_roots->cg_thread_limit;
-  }
+  __kmp_join_cg_root(this_thr, master);
 
   /* Initialize dynamic dispatch */
   {
@@ -5774,20 +5808,7 @@ void __kmp_free_team(kmp_root_t *root, kmp_team_t *team, kmp_info_t *master) {
         kmp_info_t *thr = team->t.t_threads[f];
         KMP_DEBUG_ASSERT(thr && thr->th.th_cg_roots &&
                          thr->th.th_cg_roots->cg_root == thr);
-        // Pop current CG root off list
-        kmp_cg_root_t *tmp = thr->th.th_cg_roots;
-        thr->th.th_cg_roots = tmp->up;
-        KA_TRACE(100, ("__kmp_free_team: Thread %p popping node %p and moving"
-                       " up to node %p. cg_nthreads was %d\n",
-                       thr, tmp, thr->th.th_cg_roots, tmp->cg_nthreads));
-        int i = tmp->cg_nthreads--;
-        if (i == 1) {
-          __kmp_free(tmp); // free CG if we are the last thread in it
-        }
-        // Restore current task's thread_limit from CG root
-        if (thr->th.th_cg_roots)
-          thr->th.th_current_task->td_icvs.thread_limit =
-              thr->th.th_cg_roots->cg_thread_limit;
+        __kmp_pop_cg_root(thr);
       }
     }
   }
@@ -7750,17 +7771,8 @@ void __kmp_teams_master(int gtid) {
   KA_TRACE(20, ("__kmp_teams_master: T#%d, Tid %d, microtask %p\n", gtid,
                 __kmp_tid_from_gtid(gtid), thr->th.th_teams_microtask));
 
-  // This thread is a new CG root.  Set up the proper variables.
-  kmp_cg_root_t *tmp = (kmp_cg_root_t *)__kmp_allocate(sizeof(kmp_cg_root_t));
-  tmp->cg_root = thr; // Make thr the CG root
-  // Init to thread limit stored when league primary threads were forked
-  tmp->cg_thread_limit = thr->th.th_current_task->td_icvs.thread_limit;
-  tmp->cg_nthreads = 1; // Init counter to one active thread, this one
-  KA_TRACE(100, ("__kmp_teams_master: Thread %p created node %p and init"
-                 " cg_nthreads to 1\n",
-                 thr, tmp));
-  tmp->up = thr->th.th_cg_roots;
-  thr->th.th_cg_roots = tmp;
+  // This thread is a new CG root.
+  __kmp_push_cg_root(thr);
 
 // Launch league of teams now, but not let workers execute
 // (they hang on fork barrier until next parallel)
