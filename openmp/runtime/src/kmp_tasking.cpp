@@ -1054,6 +1054,7 @@ void __kmp_init_implicit_task(ident_t *loc_ref, kmp_info_t *this_thr,
 
   task->td_flags.tiedness = TASK_TIED;
   task->td_flags.tasktype = TASK_IMPLICIT;
+  task->td_cg_root = NULL;
   task->td_flags.proxy = TASK_FULL;
 
   // All implicit tasks are executed immediately, not deferred
@@ -1310,6 +1311,8 @@ kmp_task_t *__kmp_task_alloc(ident_t *loc_ref, kmp_int32 gtid,
   taskdata->td_task_team = thread->th.th_task_team;
   taskdata->td_size_alloc = shareds_offset + sizeof_shareds;
   taskdata->td_flags.tasktype = TASK_EXPLICIT;
+  // The task may be executed by a thread of another CG.
+  taskdata->td_cg_root = __kmp_get_task_cg_root(thread);
   // If it is hidden helper task, we need to set the team and task team
   // correspondingly.
   if (flags->hidden_helper) {

@@ -2754,6 +2754,9 @@ struct kmp_taskdata { /* aligned during dynamic allocation       */
 #if OMP_TASKGRAPH_EXPERIMENTAL
 #endif
   kmp_target_data_t td_target_data;
+  // Contention group the task belongs to, which may differ from that of the
+  // executing thread. NULL means the thread's.
+  struct kmp_cg_root *td_cg_root;
 }; // struct kmp_taskdata
 
 // Make sure padding above worked
@@ -2878,10 +2881,25 @@ typedef struct kmp_cg_root {
   kmp_int32 cg_thread_limit;
   kmp_int32 cg_nthreads; // Count of active threads in CG rooted at cg_root
   struct kmp_cg_root *up; // pointer to higher level CG root in list
+  // groupprivate copies of this CG, freed with it
+  struct kmp_cg_groupprivate *cg_groupprivate;
+  // td_cg_root of the task that entered a host target region, restored at its
+  // end
+  struct kmp_cg_root *cg_task_saved;
 } kmp_cg_root_t;
+
+// Copy of a groupprivate variable, keyed by the original's address.
+typedef struct kmp_cg_groupprivate {
+  void *gbl_addr;
+  void *gp_addr;
+  struct kmp_cg_groupprivate *next;
+} kmp_cg_groupprivate_t;
 
 extern kmp_cg_root_t *__kmp_push_cg_root(kmp_info_p *thr);
 extern void __kmp_pop_cg_root(kmp_info_p *thr);
+extern void __kmp_free_cg_root(kmp_cg_root_t *cg);
+extern kmp_cg_root_t *__kmp_get_task_cg_root(kmp_info_p *thr);
+extern kmp_cg_root_t *__kmp_get_fork_cg_root(kmp_info_p *thr);
 
 // OpenMP thread data structures
 
@@ -3172,6 +3190,9 @@ typedef struct KMP_ALIGN_CACHE kmp_base_team {
 #endif /* USE_ITT_BUILD */
   distributedBarrier *b; // Distributed barrier data associated with team
   kmp_nested_nthreads_t *t_nested_nth;
+  // CG of the implicit tasks if it differs from that of their threads (team
+  // forked by a task of another CG), NULL otherwise
+  struct kmp_cg_root *t_cg_root;
 } kmp_base_team_t;
 
 // Assert that the list structure fits and aligns within
@@ -4444,6 +4465,11 @@ KMP_EXPORT void __kmpc_doacross_fini(ident_t *loc, kmp_int32 gtid);
 KMP_EXPORT void *__kmpc_threadprivate_cached(ident_t *loc, kmp_int32 global_tid,
                                              void *data, size_t size,
                                              void ***cache);
+
+KMP_EXPORT void *__kmpc_groupprivate(ident_t *loc, kmp_int32 global_tid,
+                                     void *data, size_t size);
+KMP_EXPORT void __kmpc_target_cgroup_begin(ident_t *loc, kmp_int32 global_tid);
+KMP_EXPORT void __kmpc_target_cgroup_end(ident_t *loc, kmp_int32 global_tid);
 
 // The routines below are not exported.
 // Consider making them 'static' in corresponding source files.

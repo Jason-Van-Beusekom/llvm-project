@@ -970,7 +970,7 @@ static void __kmp_join_cg_root(kmp_info_t *this_thr, kmp_info_t *master) {
                    " on node %p of thread %p to %d\n",
                    this_thr, tmp, tmp->cg_root, tmp->cg_nthreads));
     if (i == 1) {
-      __kmp_free(tmp); // last thread left CG --> free it
+      __kmp_free_cg_root(tmp); // last thread left CG --> free it
     }
   }
   this_thr->th.th_cg_roots = master->th.th_cg_roots;
@@ -1009,7 +1009,7 @@ void __kmp_pop_cg_root(kmp_info_t *thr) {
                  " to node %p. cg_nthreads was %d\n",
                  thr, tmp, tmp->up, tmp->cg_nthreads));
   if (tmp->cg_nthreads-- == 1)
-    __kmp_free(tmp);
+    __kmp_free_cg_root(tmp);
   if (thr->th.th_cg_roots)
     thr->th.th_current_task->td_icvs.thread_limit =
         thr->th.th_cg_roots->cg_thread_limit;
@@ -1118,6 +1118,11 @@ static void __kmp_fork_team_threads(kmp_root_t *root, kmp_team_t *team,
       team->t.b->update_num_threads(team->t.t_nproc);
       __kmp_add_threads_to_team(team, team->t.t_nproc);
     }
+  } else {
+    // Hot team workers skip __kmp_initialize_info but the primary may be in a
+    // different CG than when the team was last used.
+    for (i = 1; i < team->t.t_nproc; i++)
+      __kmp_join_cg_root(team->t.t_threads[i], master_th);
   }
 
   // Take care of primary thread's task state
@@ -1355,6 +1360,7 @@ void __kmp_serialized_parallel(ident_t *loc, kmp_int32 global_tid) {
     // Save previous team's task state on serial team structure
     serial_team->t.t_primary_task_state = this_thr->th.th_task_state;
     serial_team->t.t_sched.sched = this_thr->th.th_team->t.t_sched.sched;
+    serial_team->t.t_cg_root = __kmp_get_fork_cg_root(this_thr);
     this_thr->th.th_team = serial_team;
     serial_team->t.t_master_tid = this_thr->th.th_info.ds.ds_tid;
 
@@ -1732,6 +1738,11 @@ __kmp_fork_in_teams(ident_t *loc, int gtid, kmp_team_t *parent_team,
 #if KMP_AFFINITY_SUPPORTED
   __kmp_partition_places(parent_team);
 #endif
+
+  // The primary may have entered a nested CG (host target region) since the
+  // workers were forked with the league.
+  for (i = 1; i < parent_team->t.t_nproc; ++i)
+    __kmp_join_cg_root(parent_team->t.t_threads[i], master_th);
 
   KF_TRACE(10, ("__kmp_fork_in_teams: before internal fork: root=%p, team=%p, "
                 "master_th=%p, gtid=%d\n",
@@ -2233,6 +2244,12 @@ int __kmp_fork_call(ident_t *loc, int gtid,
     // Reset for next parallel region
     master_th->th.th_set_proc_bind = proc_bind_default;
 
+    // Before __kmp_allocate_team, which may make the team's implicit task the
+    // current one. A league's teams each start their own CG.
+    kmp_cg_root_t *fork_cg_root = microtask == (microtask_t)__kmp_teams_master
+                                      ? NULL
+                                      : __kmp_get_fork_cg_root(master_th);
+
     if ((nthreads_icv > 0) || (proc_bind_icv != proc_bind_default)) {
       kmp_internal_control_t new_icvs;
       copy_icvs(&new_icvs, &master_th->th.th_current_task->td_icvs);
@@ -2274,6 +2291,7 @@ int __kmp_fork_call(ident_t *loc, int gtid,
     KMP_CHECK_UPDATE(team->t.t_master_this_cons, master_this_cons);
     KMP_CHECK_UPDATE(team->t.t_ident, loc);
     KMP_CHECK_UPDATE(team->t.t_parent, parent_team);
+    KMP_CHECK_UPDATE(team->t.t_cg_root, fork_cg_root);
     KMP_CHECK_UPDATE_SYNC(team->t.t_pkfn, microtask);
 #if OMPT_SUPPORT
     KMP_CHECK_UPDATE_SYNC(team->t.ompt_team_info.master_return_address,
@@ -4216,7 +4234,7 @@ static int __kmp_reset_root(int gtid, kmp_root_t *root) {
     KMP_DEBUG_ASSERT(root->r.r_uber_thread ==
                      root->r.r_uber_thread->th.th_cg_roots->cg_root);
     KMP_DEBUG_ASSERT(root->r.r_uber_thread->th.th_cg_roots->up == NULL);
-    __kmp_free(root->r.r_uber_thread->th.th_cg_roots);
+    __kmp_free_cg_root(root->r.r_uber_thread->th.th_cg_roots);
     root->r.r_uber_thread->th.th_cg_roots = NULL;
   }
   __kmp_reap_thread(root->r.r_uber_thread, 1);
@@ -5525,6 +5543,9 @@ kmp_team_t *__kmp_allocate_team(kmp_root_t *root, int new_nproc, int max_nproc,
     if (team->t.t_max_nproc >= max_nproc) {
       /* take this team from the team pool */
       __kmp_team_pool = team->t.t_next_pool;
+      // Only forks set it; the root team of a new root is never forked and
+      // the CG may have been freed.
+      team->t.t_cg_root = NULL;
 
       if (max_nproc > 1 &&
           __kmp_barrier_gather_pattern[bs_forkjoin_barrier] == bp_dist_bar) {
@@ -5903,10 +5924,10 @@ void __kmp_free_thread(kmp_info_t *this_th) {
       KA_TRACE(
           5, ("__kmp_free_thread: Thread %p freeing node %p\n", this_th, tmp));
       this_th->th.th_cg_roots = tmp->up;
-      __kmp_free(tmp);
+      __kmp_free_cg_root(tmp);
     } else { // Worker thread
       if (tmp->cg_nthreads == 0) { // last thread leaves contention group
-        __kmp_free(tmp);
+        __kmp_free_cg_root(tmp);
       }
       this_th->th.th_cg_roots = NULL;
       break;

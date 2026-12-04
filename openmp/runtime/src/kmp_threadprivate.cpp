@@ -13,6 +13,7 @@
 #include "kmp.h"
 #include "kmp_i18n.h"
 #include "kmp_itt.h"
+#include "ompt-specific.h"
 
 #define USE_CHECKS_COMMON
 
@@ -795,4 +796,203 @@ void __kmp_cleanup_threadprivate_caches() {
     __kmp_free(cache); // implicitly frees ptr too
     ptr = __kmp_threadpriv_cache_list;
   }
+}
+
+/* ------------------------------------------------------------------------ */
+/* groupprivate support                                                     */
+/* ------------------------------------------------------------------------ */
+
+// Only called once the last thread has left the CG, so nothing still uses the
+// copies.
+void __kmp_free_cg_root(kmp_cg_root_t *cg) {
+  kmp_cg_groupprivate_t *gp = cg->cg_groupprivate;
+  while (gp) {
+    kmp_cg_groupprivate_t *next = gp->next;
+    __kmp_free(gp->gp_addr);
+    __kmp_free(gp);
+    gp = next;
+  }
+  __kmp_free(cg);
+}
+
+// An explicit task keeps the CG it was generated in: it may be executed by a
+// thread of the enclosing team after its host target region was entered or
+// left. The implicit tasks of a team it forks inherit that CG.
+kmp_cg_root_t *__kmp_get_task_cg_root(kmp_info_t *thr) {
+  kmp_taskdata_t *task = thr->th.th_current_task;
+  if (task) {
+    if (task->td_cg_root)
+      return task->td_cg_root;
+    if (task->td_team && task->td_team->t.t_cg_root)
+      return task->td_team->t.t_cg_root;
+  }
+  return thr->th.th_cg_roots;
+}
+
+// CG for the implicit tasks of a team forked by thr's current task, NULL if it
+// is thr's own.
+kmp_cg_root_t *__kmp_get_fork_cg_root(kmp_info_t *thr) {
+  kmp_cg_root_t *cg = __kmp_get_task_cg_root(thr);
+  return cg == thr->th.th_cg_roots ? NULL : cg;
+}
+
+// Initial image of a groupprivate variable (NULL if all zeros), from which new
+// copies are initialized, e.g. the descriptor of an unallocated Fortran
+// allocatable. Like threadprivate's pod_init it is taken at the variable's
+// first lookup: all accesses go through a lookup, so the original still holds
+// its initial value then. Kept for the life of the process, also across a hard
+// pause, as the original may have changed since.
+typedef struct kmp_gp_init {
+  void *gbl_addr;
+  void *image;
+  struct kmp_gp_init *next;
+} kmp_gp_init_t;
+
+static kmp_gp_init_t *__kmp_gp_init_table[KMP_HASH_TABLE_SIZE];
+
+static kmp_gp_init_t *__kmp_gp_find_init(kmp_gp_init_t *list, void *data) {
+  for (; list; list = list->next)
+    if (list->gbl_addr == data)
+      return list;
+  return NULL;
+}
+
+// Lock-free like the copies: nodes are only ever pushed at the head.
+static kmp_gp_init_t *__kmp_gp_get_init(void *data, size_t size) {
+  kmp_gp_init_t **bucket = &__kmp_gp_init_table[KMP_HASH(data)];
+  kmp_gp_init_t *init =
+      __kmp_gp_find_init((kmp_gp_init_t *)TCR_PTR(*bucket), data);
+  if (init)
+    return init;
+
+  init = (kmp_gp_init_t *)KMP_INTERNAL_MALLOC(sizeof(kmp_gp_init_t));
+  if (!init)
+    KMP_FATAL(MemoryAllocFailed);
+  init->gbl_addr = data;
+  init->image = NULL;
+  for (size_t i = 0; i < size; ++i) {
+    if (((char *)data)[i]) {
+      init->image = KMP_INTERNAL_MALLOC(size);
+      if (!init->image)
+        KMP_FATAL(MemoryAllocFailed);
+      KMP_MEMCPY(init->image, data, size);
+      break;
+    }
+  }
+  // A concurrent first lookup may have published an image; its taker had not
+  // returned the original yet, so both images are equal.
+  for (;;) {
+    kmp_gp_init_t *head = (kmp_gp_init_t *)TCR_PTR(*bucket);
+    if (kmp_gp_init_t *other = __kmp_gp_find_init(head, data)) {
+      KMP_INTERNAL_FREE(init->image);
+      KMP_INTERNAL_FREE(init);
+      return other;
+    }
+    init->next = head;
+    if (KMP_COMPARE_AND_STORE_PTR(bucket, head, init))
+      return init;
+  }
+}
+
+/*!
+@ingroup THREADPRIVATE
+@param loc source location information
+@param global_tid global thread number
+@param data pointer to the original groupprivate variable
+@param size size of the variable in bytes
+@return address of the copy of the variable for the contention group of the
+calling task
+
+The contention group of the initial thread uses the original variable, like
+threadprivate does. Other contention groups, including those of other root
+threads unless KMP_FOREIGN_THREADS_THREADPRIVATE=0, allocate their copy on first
+use, initialized with the original's initial value, and free it with the
+group. The original's address is the key, so all compilation units resolve to
+the same copy.
+*/
+void *__kmpc_groupprivate(ident_t *loc, kmp_int32 global_tid, void *data,
+                          size_t size) {
+  KC_TRACE(10, ("__kmpc_groupprivate: T#%d called with address: %p, size: "
+                "%" KMP_SIZE_T_SPEC "\n",
+                global_tid, data, size));
+
+  kmp_gp_init_t *init = __kmp_gp_get_init(data, size);
+  kmp_cg_root_t *cg = __kmp_get_task_cg_root(__kmp_threads[global_tid]);
+  KMP_DEBUG_ASSERT(cg);
+  if (cg->up == NULL && (!__kmp_foreign_tp ||
+                         KMP_INITIAL_GTID(cg->cg_root->th.th_info.ds.ds_gtid)))
+    return data;
+
+  // Lock-free: nodes are only ever pushed at the head.
+  kmp_cg_groupprivate_t *gp;
+  for (gp = (kmp_cg_groupprivate_t *)TCR_PTR(cg->cg_groupprivate); gp;
+       gp = gp->next)
+    if (gp->gbl_addr == data)
+      return gp->gp_addr;
+
+  // Another thread of the CG may publish a copy concurrently; on a failed CAS
+  // rescan and drop ours if it did.
+  kmp_cg_groupprivate_t *node =
+      (kmp_cg_groupprivate_t *)__kmp_allocate(sizeof(kmp_cg_groupprivate_t));
+  node->gbl_addr = data;
+  node->gp_addr = __kmp_allocate(size);
+  if (init->image)
+    KMP_MEMCPY(node->gp_addr, init->image, size);
+  for (;;) {
+    kmp_cg_groupprivate_t *head =
+        (kmp_cg_groupprivate_t *)TCR_PTR(cg->cg_groupprivate);
+    for (gp = head; gp; gp = gp->next) {
+      if (gp->gbl_addr == data) {
+        __kmp_free(node->gp_addr);
+        __kmp_free(node);
+        return gp->gp_addr;
+      }
+    }
+    node->next = head;
+    if (KMP_COMPARE_AND_STORE_PTR(&cg->cg_groupprivate, head, node))
+      return node->gp_addr;
+  }
+}
+
+/*!
+@ingroup THREADPRIVATE
+@param loc source location information
+@param global_tid global thread number
+
+Enter a target region executed on the host, which is a contention group of its
+own. The encountering task joins the new group for the region's duration. The
+region is a taskgroup so that its tasks, which may run on other threads, finish
+before the group is freed.
+*/
+void __kmpc_target_cgroup_begin(ident_t *loc, kmp_int32 global_tid) {
+  kmp_info_t *thr = __kmp_threads[global_tid];
+  kmp_taskdata_t *task = thr->th.th_current_task;
+  kmp_cg_root_t *cg = __kmp_push_cg_root(thr);
+  cg->cg_task_saved = task->td_cg_root;
+  task->td_cg_root = cg;
+#if OMPT_SUPPORT
+  // Tools see the taskgroup at the target construct.
+  OMPT_STORE_RETURN_ADDRESS(global_tid);
+#endif
+  __kmpc_taskgroup(loc, global_tid);
+}
+
+/*!
+@ingroup THREADPRIVATE
+@param loc source location information
+@param global_tid global thread number
+
+Leave a target region executed on the host.
+*/
+void __kmpc_target_cgroup_end(ident_t *loc, kmp_int32 global_tid) {
+  kmp_info_t *thr = __kmp_threads[global_tid];
+  kmp_taskdata_t *task = thr->th.th_current_task;
+  kmp_cg_root_t *cg = thr->th.th_cg_roots;
+  KMP_DEBUG_ASSERT(cg && cg->cg_root == thr && task->td_cg_root == cg);
+#if OMPT_SUPPORT
+  OMPT_STORE_RETURN_ADDRESS(global_tid);
+#endif
+  __kmpc_end_taskgroup(loc, global_tid);
+  task->td_cg_root = cg->cg_task_saved;
+  __kmp_pop_cg_root(thr);
 }
